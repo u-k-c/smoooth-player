@@ -24,6 +24,7 @@ LZMAUseSeparateProcess=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\Lotus.Player.exe
+ChangesAssociations=yes
 
 [Languages]
 Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -37,6 +38,26 @@ Source: "{#Src}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs create
 [Icons]
 Name: "{autoprograms}\Lotus"; Filename: "{app}\Lotus.Player.exe"
 Name: "{autodesktop}\Lotus"; Filename: "{app}\Lotus.Player.exe"; Tasks: desktop
+
+[Registry]
+; o Windows 10/11 nao deixa um instalador virar o player padrao sozinho: registra o Lotus no "Abrir com"
+; e em Configuracoes > Aplicativos padrao, onde a pessoa escolhe
+Root: HKA; Subkey: "Software\Classes\Lotus.Video"; ValueType: string; ValueData: "Vídeo"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Lotus.Video\DefaultIcon"; ValueType: string; ValueData: "{app}\Lotus.Player.exe,0"
+Root: HKA; Subkey: "Software\Classes\Lotus.Video\shell\open\command"; ValueType: string; ValueData: """{app}\Lotus.Player.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\Applications\Lotus.Player.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Lotus"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\Lotus.Player.exe\shell\open\command"; ValueType: string; ValueData: """{app}\Lotus.Player.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Lotus\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Lotus"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Lotus\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Player de vídeo com interpolação por IA"
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Lotus"; ValueData: "Software\Lotus\Capabilities"; Flags: uninsdeletevalue
+#dim Ext[16] {"mkv", "mp4", "m4v", "avi", "mov", "webm", "wmv", "ts", "m2ts", "mts", "flv", "mpg", "mpeg", "3gp", "ogv", "vob"}
+#define I
+#sub ExtEntries
+Root: HKA; Subkey: "Software\Classes\.{#Ext[I]}\OpenWithProgids"; ValueType: string; ValueName: "Lotus.Video"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Applications\Lotus.Player.exe\SupportedTypes"; ValueType: string; ValueName: ".{#Ext[I]}"; ValueData: ""
+Root: HKA; Subkey: "Software\Lotus\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{#Ext[I]}"; ValueData: "Lotus.Video"
+#endsub
+#for {I = 0; I < DimOf(Ext); I++} ExtEntries
 
 [Run]
 Filename: "{app}\Lotus.Player.exe"; Description: "Abrir o Lotus"; Flags: nowait postinstall skipifsilent
