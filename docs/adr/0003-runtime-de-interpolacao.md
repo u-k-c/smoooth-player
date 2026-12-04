@@ -29,6 +29,8 @@ com a GPU livre (precisa converter o ONNX para fp16) e trocar se ela empatar em 
 ~250 MB e o primeiro video abre sem esperar a compilacao.
 
 ## Consequencias
-- O instalador (#18) fica pequeno (app + libmpv, ~60 MB). O runtime vem no primeiro uso, com progresso na UI.
+- Meta: instalador pequeno (app + libmpv, ~60 MB) e runtime no primeiro uso, com progresso na UI.
+- Beta (2026-12-04): `tools/build_installer.ps1` poe o runtime dentro do instalador (743 MB, resources sm86/sm89/sm120),
+  ate o download no primeiro uso existir.
 - `tools/build_runtime.ps1` monta a pasta `runtime\` (python, vapoursynth, trt, models) a partir de fontes
   fixadas; o app procura `runtime\` ao lado do exe antes do VSSCRIPT_PATH do desenvolvedor.

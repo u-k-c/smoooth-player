@@ -52,7 +52,9 @@ if (-not $Arch) {
 }
 $trt = Join-Path $Out "trt"
 New-Item -ItemType Directory -Force $trt | Out-Null
-foreach ($dll in "nvinfer_lean_10.dll", "nvinfer_10.dll", "nvonnxparser_10.dll", "nvinfer_builder_resource_${Arch}_10.dll") {
+# -Arch aceita lista ("sm86,sm89,sm120") para um instalador que sirva RTX 30/40/50
+$dlls = @("nvinfer_lean_10.dll", "nvinfer_10.dll", "nvonnxparser_10.dll") + ($Arch.Split(',') | % { "nvinfer_builder_resource_$($_.Trim())_10.dll" })
+foreach ($dll in $dlls) {
     if (-not (Test-Path "$TrtSource\$dll")) { throw "falta $dll em $TrtSource (GPU $Arch sem suporte nesta versao?)" }
     Copy-Item "$TrtSource\$dll" $trt -Force
 }
