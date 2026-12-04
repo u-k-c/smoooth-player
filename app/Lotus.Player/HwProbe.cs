@@ -51,6 +51,36 @@ public static unsafe partial class HwProbe
     [LibraryImport("nvml.dll")] private static partial int nvmlDeviceGetUtilizationRates(nint device, out NvmlUtilization u);
     [LibraryImport("nvml.dll")] private static partial int nvmlDeviceGetName(nint device, byte* name, uint length);
 
+    /// <summary>
+    /// G-SYNC/VRR pedido e possivel no monitor da janela, via NVAPI (vem com o driver). null sem NVIDIA.
+    /// ponytail: so informa; o Planner continua pela cadencia do Hz fixo, porque em janela o VRR
+    /// costuma estar inativo. Usar no plano quando houver re-plano ao entrar em tela cheia.
+    /// </summary>
+    public static bool? Vrr(nint hwnd)
+    {
+        var mi = new MonitorInfoEx { Size = (uint)sizeof(MonitorInfoEx) };
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, 2), ref mi)) return null;
+        try
+        {
+            // IDs de nvapi_interface.h (github.com/NVIDIA/nvapi)
+            var init = (delegate* unmanaged<int>)nvapi_QueryInterface(0x0150E828);
+            var byName = (delegate* unmanaged<byte*, uint*, int>)nvapi_QueryInterface(0xAE457190);
+            var vrrInfo = (delegate* unmanaged<uint, uint*, int>)nvapi_QueryInterface(0xDF8FDA57);
+            if (init == null || byName == null || vrrInfo == null || init() != 0) return null;
+            var name = System.Text.Encoding.ASCII.GetBytes(new string(mi.Device) + "\0");
+            uint id;
+            fixed (byte* n = name) if (byName(n, &id) != 0) return null;
+            var info = stackalloc uint[6];  // NV_GET_VRR_INFO_V1: version, flags, reservedEx[4]
+            new Span<uint>(info, 6).Clear();
+            info[0] = 24 | (1 << 16);
+            if (vrrInfo(id, info) != 0) return null;
+            return (info[1] & 0b110) == 0b110;  // bIsVRRPossible e bIsVRRRequested
+        }
+        catch (DllNotFoundException) { return null; }
+    }
+
+    [LibraryImport("nvapi64.dll")] private static partial nint nvapi_QueryInterface(uint id);
+
     /// <summary>Notebook fora da tomada.</summary>
     public static bool OnBattery() => GetSystemPowerStatus(out var s) && s.ACLineStatus == 0;
 

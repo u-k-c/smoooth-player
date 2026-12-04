@@ -229,6 +229,9 @@ public partial class MainWindow : Window
         var lines = new List<string>();
         if (!_interp.Available) lines.Add($"Interpolação indisponível: {_interp.RuntimeError}");
         if (HwProbe.NvidiaLoad() is { } g) lines.Add($"{g.Name} · em uso agora: {g.Util}%");
+        var hz = _mpv?.GetDouble("display-fps") ?? double.NaN;
+        var vrr = HwProbe.Vrr(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        if (double.IsFinite(hz)) lines.Add($"Monitor: {hz:0} Hz" + (vrr is { } v ? (v ? " · G-SYNC ligado" : " · sem G-SYNC") : ""));
         var m1 = Benchmarker.Measured(1.0);
         var m2 = Benchmarker.Measured(0.5);
         lines.Add(m1 is null
@@ -248,7 +251,7 @@ public partial class MainWindow : Window
         _interp.AbOn = on;
         LotusCore.Log(LotusCore.Level.Warn, on ? "governor: tentando o RIFE de novo" : "governor: GPU sem folga, RIFE pausado");
         if (!on) _mpv.ShowText("GPU ocupada: interpolação pausada", 2500);
-        _bar.SetInterp(true, on, _plan.Fps);
+        _bar.SetInterp(true, on, _plan.Fps, busy: !on);
     }
 
     private void Tick()
@@ -257,6 +260,9 @@ public partial class MainWindow : Window
         if (!_idle) _bar.SetPosition(_mpv.Latest("time-pos"));
         WatchInterpolation();
         Govern();
+        _bar.SetPerf(_plan is not null && _interpLive && _settings.InterpolationEnabled
+            ? $"RIFE {_plan.Model} · {_mpv.Latest("estimated-vf-fps"):0.#} fps entregues · {_mpv.Latest("frame-drop-count"):0} quadros perdidos"
+            : null);
         // player parado por 1 min: mede a GPU em segundo plano (uma tentativa por minuto)
         if (_idle && (DateTime.UtcNow - _lastBenchTry).TotalSeconds > 60)
         {
