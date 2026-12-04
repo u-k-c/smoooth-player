@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private InterpPlan? _plan;           // plano do video atual quando o filtro esta ligado
     private DateTime _interpSince;
     private bool _interpLive;            // filtro entregando o fps alvo
+    private readonly Governor _gov = new();
 
     public MainWindow(StartupArgs args)
     {
@@ -128,6 +129,7 @@ public partial class MainWindow : Window
         {
             // filtro ja carregado: so troca o byte do A/B, sem reiniciar nada
             _interp.AbOn = _settings.InterpolationEnabled;
+            _gov.Reset();
             Toast(_settings.InterpolationEnabled ? $"Suave: {_plan.Fps} fps" : "Suave desligado (original)");
             _bar.SetInterp(_settings.InterpolationEnabled, _settings.InterpolationEnabled && _interpLive, _plan.Fps);
             return;
@@ -155,6 +157,7 @@ public partial class MainWindow : Window
         if (_plan is not null) _mpv.Command("vf", "remove", Interpolation.FilterLabel);
         _plan = null;
         _interpLive = false;
+        _gov.Reset();
 
         if (plan is not { On: true })
         {
@@ -200,11 +203,23 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Pausa o RIFE quando outro programa toma a GPU e a reproducao comeca a perder quadros.</summary>
+    private void Govern()
+    {
+        if (_plan is null || !_interpLive || !_settings.InterpolationEnabled || _paused || _mpv is null) return;
+        if (_gov.Update(Environment.TickCount64 / 1000.0, _mpv.Latest("frame-drop-count")) is not { } on) return;
+        _interp.AbOn = on;
+        LotusCore.Log(LotusCore.Level.Warn, on ? "governor: tentando o RIFE de novo" : "governor: GPU sem folga, RIFE pausado");
+        if (!on) _mpv.ShowText("GPU ocupada: interpolação pausada", 2500);
+        _bar.SetInterp(true, on, _plan.Fps);
+    }
+
     private void Tick()
     {
         if (_mpv is null) return;
         if (!_idle) _bar.SetPosition(_mpv.Latest("time-pos"));
         WatchInterpolation();
+        Govern();
 
         // barra aparece com o mouse e some 2,5 s depois (se estiver tocando)
         Native.GetCursorPos(out var c);

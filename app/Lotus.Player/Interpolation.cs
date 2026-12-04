@@ -153,6 +153,7 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 1280, 720, 144), true, 144);           // 720p sobra GPU: 6x
         if (Math.Abs(SynthNeeded(24, 72) - 48) > 1e-9 || Math.Abs(SynthNeeded(24, 60) - 48) > 1e-9)
             throw new Exception("SynthNeeded");
+        Governor.SelfTest();
         return 0;
     }
 

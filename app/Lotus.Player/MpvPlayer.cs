@@ -12,10 +12,10 @@ public sealed unsafe class MpvPlayer : IDisposable
 {
     private nint _h;
     private readonly Thread _events;
-    private static readonly string[] Sampled = ["time-pos", "estimated-vf-fps", "container-fps"];
+    private static readonly string[] Sampled = ["time-pos", "estimated-vf-fps", "container-fps", "frame-drop-count"];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, double> _latest = new();
 
-    /// <summary>Ultimo valor observado de time-pos, estimated-vf-fps ou container-fps (NaN se nao houver).</summary>
+    /// <summary>Ultimo valor observado de uma das propriedades em Sampled (NaN se nao houver).</summary>
     public double Latest(string name) => _latest.TryGetValue(name, out var v) ? v : double.NaN;
     private readonly Dispatcher _ui;
 
