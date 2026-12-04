@@ -6,6 +6,7 @@ lotus/mlrt: renderiza 240 quadros com um backend e imprime fps e memoria do proc
 compare: diferenca media por quadro entre os dois (deve ficar perto de 0; fp16 nao e bit a bit).
 """
 import ctypes
+import os
 import ctypes.wintypes as wt
 import sys
 import time
@@ -19,9 +20,10 @@ core = vs.core
 ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = Path(vs.__file__).parent / "plugins"
 mode = sys.argv[1]
-W, H = (int(sys.argv[2]), int(sys.argv[3])) if len(sys.argv) > 3 else (1920, 1088)
+W, H = (int(sys.argv[2]), int(sys.argv[3])) if len(sys.argv) > 3 else (1920, 1152)  # 4.25: multiplo de 128
 MULTI = Fraction(sys.argv[4]) if len(sys.argv) > 4 else Fraction(5, 2)
 N = 240
+MODEL = os.environ.get("LOTUS_TEST_MODEL", "4.25_lite")
 
 # padrao em movimento (sem precisar de filtro de leitura de video)
 yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
@@ -42,7 +44,7 @@ src = core.std.Loop(core.std.ModifyFrame(blank, blank, draw), times=N // 8)
 
 def lotus():
     core.std.LoadPlugin(str(ROOT / "native" / "build" / "Release" / "lotus_interp.dll"))
-    return core.lotus.RIFE(src, onnx=str(PLUGINS / "models" / "rife" / "rife_v4.6.onnx"),
+    return core.lotus.RIFE(src, onnx=str(PLUGINS / "models" / "rife" / f"rife_v{MODEL}.onnx"),
                            multi_num=MULTI.numerator, multi_den=MULTI.denominator,
                            trt_dir=str(PLUGINS / "vsmlrt-cuda"), streams=2)
 
@@ -52,7 +54,7 @@ def mlrt(rtx=False):
     m = int(MULTI) if MULTI.denominator == 1 else MULTI
     backend = (Backend.TRT_RTX(fp16=True, num_streams=2, use_cuda_graph=True) if rtx else
                Backend.TRT(fp16=True, output_format=1, num_streams=2, static_shape=True))
-    return RIFE(src, multi=m, model=RIFEModel.v4_6, video_player=True, backend=backend)
+    return RIFE(src, multi=m, model=getattr(RIFEModel, "v" + MODEL.replace(".", "_")), video_player=True, backend=backend)
 
 
 class PMC(ctypes.Structure):
@@ -80,6 +82,12 @@ if mode == "compare":
     moved = core.std.PlaneStats(a[1], core.std.AssumeFPS(src[0], src=a), plane=0).get_frame(0).props["PlaneStatsDiff"]
     print(f"interpolado vs original: {moved:.5f}")
     assert moved > 0.005, "o plugin nao interpolou"
+    # o quadro do meio tem que ter o brilho dos vizinhos: o RIFE 4.6 no TensorRT 10.16 (RTX 50) saia escuro e listrado
+    avg = lambda c: c.get_frame(0).props["PlaneStatsAverage"]
+    mid = avg(core.std.PlaneStats(a[1], plane=0))
+    nb = (avg(core.std.PlaneStats(src[0], plane=0)) + avg(core.std.PlaneStats(src[1], plane=0))) / 2
+    print(f"brilho interpolado {mid:.4f} vs vizinhos {nb:.4f}")
+    assert abs(mid - nb) < 0.005, "quadro interpolado corrompido"  # 4.6: 0,016; 4.25 lite: 0,0001
     assert worst < 0.01, "saidas divergem"
     print("OK")
 else:

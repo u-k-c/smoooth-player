@@ -1,8 +1,12 @@
 // lotus_interp: interpolacao RIFE com TensorRT, como plugin VapourSynth (API4).
 //
-//   lotus.RIFE(clip RGBH, onnx, multi_num, multi_den=1, streams=2, engine_dir, trt_dir, ab_flag, lean=1)
+//   lotus.RIFE(clip, onnx, multi_num, multi_den=1, streams=2, engine_dir, trt_dir, ab_flag, lean=1,
+//              matrix=1, align=32)
 //
-// - clip RGBH com largura/altura ja alinhadas ao que o modelo exige (o .vpy faz o pad).
+// - clip YUV 4:2:0 (8 a 16 bits, faixa limitada): a conversao para RGB e o pad ate multiplo de "align"
+//   acontecem na GPU (lotus_kernels.cu), e a saida volta no mesmo formato. matrix: 1 = BT.709,
+//   5/6 = BT.601, 9 = BT.2020 (codigos do VapourSynth/H.273).
+// - ou clip RGBH com largura/altura ja alinhadas (caminho antigo; usado pelo teste contra o vs-mlrt).
 // - onnx no formato "v1" (11 canais: img0 RGB, img1 RGB, timestep, grade x, grade y, 2/(w-1), 2/(h-1)).
 // - O engine TensorRT e compilado uma vez por (modelo, resolucao, GPU, versao) e fica em engine_dir.
 // - lean=1: engine "version compatible" executado pelo nvinfer_lean (35 MB) em vez do nvinfer completo
@@ -31,6 +35,8 @@
 #include <NvInfer.h>
 #include <NvOnnxParser.h>
 #pragma warning(pop)
+
+#include "lotus_kernels_ptx.h"
 
 using namespace nvinfer1;
 
@@ -115,13 +121,19 @@ struct Slot
     cudaStream_t stream = nullptr;
     char* in = nullptr;
     char* out = nullptr;
+    char* yuv = nullptr;  // caminho YUV: quadro a, quadro b e saida, cada um Y+U+V contiguos
 };
 
 struct Interp
 {
     VSNode* node = nullptr;
     VSVideoInfo vi{};
-    int srcFrames = 0, w = 0, h = 0;
+    int srcFrames = 0, w = 0, h = 0;  // w/h: tamanho do modelo (com pad)
+    bool yuv = false;
+    int vw = 0, vh = 0, bits = 8, bytes = 1;  // tamanho e amostra do video
+    float kr = 0.2126f, kb = 0.0722f;
+    CUmodule mod = nullptr;
+    CUfunction toRgb = nullptr, toYuv = nullptr;
     int64_t num = 2, den = 1;  // multiplicador num/den
     Logger log;
     IRuntime* runtime = nullptr;
@@ -141,15 +153,50 @@ struct Interp
             delete s.ctx;
             cudaFree(s.in);
             cudaFree(s.out);
+            cudaFree(s.yuv);
             if (s.stream) cudaStreamDestroy(s.stream);
         }
         delete engine;
         delete runtime;
+        if (mod) cuModuleUnload(mod);
         if (ab) UnmapViewOfFile((LPCVOID)ab);
         if (abMap) CloseHandle(abMap);
     }
 
     size_t Plane() const { return (size_t)w * h * 2; }
+    int Cw() const { return (vw + 1) / 2; }
+    int Ch() const { return (vh + 1) / 2; }
+    size_t YuvSize() const { return ((size_t)vw * vh + 2 * (size_t)Cw() * Ch()) * bytes; }
+
+    void Upload(const VSFrame* f, char* dev, cudaStream_t st, const VSAPI* vsapi) const
+    {
+        size_t off = 0;
+        for (int p = 0; p < 3; p++)
+        {
+            size_t row = size_t(p ? Cw() : vw) * bytes;
+            int rows = p ? Ch() : vh;
+            cudaMemcpy2DAsync(dev + off, row, vsapi->getReadPtr(f, p), vsapi->getStride(f, p), row, rows, cudaMemcpyHostToDevice, st);
+            off += row * rows;
+        }
+    }
+
+    CUresult ToRgb(const char* yuvDev, char* rgbDev, cudaStream_t st) const
+    {
+        CUdeviceptr Y = (CUdeviceptr)yuvDev, U = Y + (size_t)vw * vh * bytes, V = U + (size_t)Cw() * Ch() * bytes, dst = (CUdeviceptr)rgbDev;
+        int sy = vw, suv = Cw(), ww = vw, hh = vh, b = bits, W = w, H = h;
+        float r = kr, k = kb;
+        void* args[] = {&Y, &U, &V, &sy, &suv, &ww, &hh, &b, &r, &k, &dst, &W, &H};
+        return cuLaunchKernel(toRgb, (W + 15) / 16, (H + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
+    }
+
+    CUresult ToYuv(const char* rgbDev, char* yuvDev, cudaStream_t st) const
+    {
+        CUdeviceptr src = (CUdeviceptr)rgbDev, Y = (CUdeviceptr)yuvDev, U = Y + (size_t)vw * vh * bytes, V = U + (size_t)Cw() * Ch() * bytes;
+        int W = w, H = h, sy = vw, suv = Cw(), ww = vw, hh = vh, b = bits;
+        float r = kr, k = kb;
+        void* args[] = {&src, &W, &H, &Y, &U, &V, &sy, &suv, &ww, &hh, &b, &r, &k};
+        return cuLaunchKernel(toYuv, (Cw() + 15) / 16, (Ch() + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
+    }
 
     std::string Run(const VSFrame* a, const VSFrame* b, float t, VSFrame* dst, const VSAPI* vsapi)
     {
@@ -162,23 +209,47 @@ struct Interp
         }
         Slot& s = slots[si];
         size_t row = (size_t)w * 2, plane = Plane();
-        // ponytail: copias de memoria paginavel (sincronas); pinned + CUDA graph se a CPU virar gargalo
-        for (int c = 0; c < 3; c++)
+        // ponytail: copias de memoria paginavel e o quadro b sobe de novo como a do par seguinte;
+        // cache de quadros na GPU / pinned se o PCIe virar gargalo
+        bool ok = true;
+        if (yuv)
         {
-            cudaMemcpy2DAsync(s.in + c * plane, row, vsapi->getReadPtr(a, c), vsapi->getStride(a, c), row, h, cudaMemcpyHostToDevice, s.stream);
-            cudaMemcpy2DAsync(s.in + (3 + c) * plane, row, vsapi->getReadPtr(b, c), vsapi->getStride(b, c), row, h, cudaMemcpyHostToDevice, s.stream);
+            size_t ys = YuvSize();
+            Upload(a, s.yuv, s.stream, vsapi);
+            Upload(b, s.yuv + ys, s.stream, vsapi);
+            ok = ToRgb(s.yuv, s.in, s.stream) == CUDA_SUCCESS && ToRgb(s.yuv + ys, s.in + 3 * plane, s.stream) == CUDA_SUCCESS;
         }
+        else
+            for (int c = 0; c < 3; c++)
+            {
+                cudaMemcpy2DAsync(s.in + c * plane, row, vsapi->getReadPtr(a, c), vsapi->getStride(a, c), row, h, cudaMemcpyHostToDevice, s.stream);
+                cudaMemcpy2DAsync(s.in + (3 + c) * plane, row, vsapi->getReadPtr(b, c), vsapi->getStride(b, c), row, h, cudaMemcpyHostToDevice, s.stream);
+            }
         cuMemsetD16Async((CUdeviceptr)(s.in + 6 * plane), ToHalf(t), (size_t)w * h, (CUstream)s.stream);
-        bool ok = s.ctx->enqueueV3(s.stream);
-        for (int c = 0; c < 3; c++)
-            cudaMemcpy2DAsync(vsapi->getWritePtr(dst, c), vsapi->getStride(dst, c), s.out + c * plane, row, row, h, cudaMemcpyDeviceToHost, s.stream);
+        ok = ok && s.ctx->enqueueV3(s.stream);
+        if (yuv)
+        {
+            char* o = s.yuv + 2 * YuvSize();
+            ok = ok && ToYuv(s.out, o, s.stream) == CUDA_SUCCESS;
+            size_t off = 0;
+            for (int p = 0; p < 3; p++)
+            {
+                size_t prow = size_t(p ? Cw() : vw) * bytes;
+                int rows = p ? Ch() : vh;
+                cudaMemcpy2DAsync(vsapi->getWritePtr(dst, p), vsapi->getStride(dst, p), o + off, prow, prow, rows, cudaMemcpyDeviceToHost, s.stream);
+                off += prow * rows;
+            }
+        }
+        else
+            for (int c = 0; c < 3; c++)
+                cudaMemcpy2DAsync(vsapi->getWritePtr(dst, c), vsapi->getStride(dst, c), s.out + c * plane, row, row, h, cudaMemcpyDeviceToHost, s.stream);
         cudaError_t e = cudaStreamSynchronize(s.stream);
         {
             std::lock_guard lk(m);
             idle.push_back(si);
         }
         cv.notify_one();
-        if (!ok) return "enqueueV3 falhou";
+        if (!ok) return "enqueueV3 / kernel de cor falhou";
         if (e != cudaSuccess) return std::string("CUDA: ") + cudaGetErrorString(e);
         return {};
     }
@@ -216,7 +287,7 @@ const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameDat
     else
     {
         const VSFrame* b = vsapi->getFrameFilter(i + 1, d->node, fc);
-        dst = vsapi->newVideoFrame(&d->vi.format, d->w, d->h, a, core);
+        dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, a, core);
         auto err = d->Run(a, b, float(rem) / float(d->num), dst, vsapi);
         vsapi->freeFrame(b);
         if (!err.empty())
@@ -293,6 +364,14 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
 
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess) return "nenhuma GPU NVIDIA com CUDA";
+    if (d.yuv)
+    {
+        cudaFree(nullptr);  // cria o contexto primario, que a API do driver usa abaixo
+        if (cuModuleLoadData(&d.mod, kLotusPtx) != CUDA_SUCCESS ||
+            cuModuleGetFunction(&d.toRgb, d.mod, d.bytes == 1 ? "yuv2rgb_u8" : "yuv2rgb_u16") != CUDA_SUCCESS ||
+            cuModuleGetFunction(&d.toYuv, d.mod, d.bytes == 1 ? "rgb2yuv_u8" : "rgb2yuv_u16") != CUDA_SUCCESS)
+            return "kernels de cor nao carregaram (driver antigo?)";
+    }
 
     // chave do cache: modelo + resolucao + modo + versao do TensorRT + GPU
     auto meta = std::to_string(d.w) + "x" + std::to_string(d.h) + (lean ? "|lean" : "|full") + "|" +
@@ -346,7 +425,8 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
         s.ctx = d.engine->createExecutionContext();
         if (!s.ctx) return "createExecutionContext falhou (VRAM?)";
         if (cudaStreamCreateWithFlags(&s.stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaMalloc((void**)&s.in, 11 * plane) != cudaSuccess || cudaMalloc((void**)&s.out, 3 * plane) != cudaSuccess)
+            cudaMalloc((void**)&s.in, 11 * plane) != cudaSuccess || cudaMalloc((void**)&s.out, 3 * plane) != cudaSuccess ||
+            (d.yuv && cudaMalloc((void**)&s.yuv, 3 * d.YuvSize()) != cudaSuccess))
             return "sem VRAM para os buffers";
         cudaMemcpy(s.in + 7 * plane, grid.data(), 4 * plane, cudaMemcpyHostToDevice);
         s.ctx->setInputShape(inName, Dims4{1, 11, d.h, d.w});
@@ -371,11 +451,27 @@ void VS_CC Create(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI*
     };
 
     const VSVideoInfo* vi = vsapi->getVideoInfo(d->node);
-    if (vi->format.colorFamily != cfRGB || vi->format.sampleType != stFloat || vi->format.bitsPerSample != 16)
-        return fail("o clip precisa ser RGBH");
-    if (vi->width % 32 || vi->height % 32) return fail("largura/altura precisam ser multiplas de 32 (faca o pad antes)");
-    d->w = vi->width;
-    d->h = vi->height;
+    const auto& fmt = vi->format;
+    d->yuv = fmt.colorFamily == cfYUV && fmt.sampleType == stInteger && fmt.subSamplingW == 1 && fmt.subSamplingH == 1;
+    bool rgbh = fmt.colorFamily == cfRGB && fmt.sampleType == stFloat && fmt.bitsPerSample == 16;
+    if (!d->yuv && !rgbh) return fail("o clip precisa ser YUV 4:2:0 (8 a 16 bits) ou RGBH");
+    if (vi->width <= 0 || vi->height <= 0) return fail("o clip precisa ter tamanho fixo");
+    d->vw = vi->width;
+    d->vh = vi->height;
+    d->bits = fmt.bitsPerSample;
+    d->bytes = fmt.bytesPerSample;
+    int align = vsapi->mapGetIntSaturated(in, "align", 0, &err);
+    if (err || align < 1) align = 32;
+    if (rgbh && (vi->width % 32 || vi->height % 32)) return fail("RGBH: largura/altura precisam ser multiplas de 32 (faca o pad antes)");
+    d->w = d->yuv ? (vi->width + align - 1) / align * align : vi->width;
+    d->h = d->yuv ? (vi->height + align - 1) / align * align : vi->height;
+    switch (vsapi->mapGetIntSaturated(in, "matrix", 0, &err))
+    {
+    case 5:
+    case 6: d->kr = 0.299f, d->kb = 0.114f; break;
+    case 9: d->kr = 0.2627f, d->kb = 0.0593f; break;
+    default: break;  // 1 / ausente: BT.709
+    }
     d->srcFrames = vi->numFrames;
 
     d->num = vsapi->mapGetInt(in, "multi_num", 0, nullptr);
@@ -453,6 +549,6 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
     vspapi->configPlugin("com.lotus.interp", "lotus", "Lotus RIFE (TensorRT)", VS_MAKE_VERSION(1, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction("RIFE",
                              "clip:vnode;onnx:data;multi_num:int;multi_den:int:opt;streams:int:opt;"
-                             "engine_dir:data:opt;trt_dir:data:opt;ab_flag:data:opt;lean:int:opt;",
+                             "engine_dir:data:opt;trt_dir:data:opt;ab_flag:data:opt;lean:int:opt;matrix:int:opt;align:int:opt;",
                              "clip:vnode;", Create, nullptr, plugin);
 }

@@ -53,28 +53,42 @@ else:
     core.std.LoadPlugin(cfg["plugin"])
     clip = core.std.AssumeFPS(clip, fpsnum=src_fps.numerator, fpsden=src_fps.denominator)
 
+    # o mpv nao marca _Matrix. Ida e volta usam a mesma matriz, entao a cor de saida nao muda; a matriz so
+    # afeta o RGB que o RIFE ve (HDR BT.2020 visto como 709: diferenca pequena para estimar movimento)
     matrix = "709" if clip.height >= 720 else "170m"
     w, h = clip.width, clip.height
-    rgb = core.resize.Bicubic(clip, format=vs.RGBH, matrix_in_s=matrix, range_in_s="limited")
 
     # RIFE exige dimensoes multiplas de 32 (128 no 4.25+), divididas pelo scale
     major, minor = (int(x) for x in model_name.split("_")[0].split(".")[:2])
     mult = int((128 if (major, minor) >= (4, 25) else 32) / scale)
-    pad_w, pad_h = (mult - w % mult) % mult, (mult - h % mult) % mult
-    if pad_w or pad_h:
-        rgb = core.std.AddBorders(rgb, right=pad_w, bottom=pad_h)
+
+    # YUV 4:2:0 (o normal no mpv): conversao de cor e pad na GPU, dentro do plugin. 4K na CPU nao dava tempo.
+    f = clip.format
+    gpu_color = f.color_family == vs.YUV and f.sample_type == vs.INTEGER and f.subsampling_w == 1 and f.subsampling_h == 1
+    if gpu_color:
+        rgb = clip
+        pad_w = pad_h = 0
+    else:
+        rgb = core.resize.Bicubic(clip, format=vs.RGBH, matrix_in_s=matrix, range_in_s="limited")
+        pad_w, pad_h = (mult - w % mult) % mult, (mult - h % mult) % mult
+        if pad_w or pad_h:
+            rgb = core.std.AddBorders(rgb, right=pad_w, bottom=pad_h)
 
     if cfg.get("scene_detect") and hasattr(core, "misc"):
-        sc = core.misc.SCDetect(core.resize.Bicubic(rgb, format=vs.GRAY8, matrix_s=matrix), threshold=0.12)
+        luma = rgb if gpu_color else core.resize.Bicubic(rgb, format=vs.GRAY8, matrix_s=matrix)
+        sc = core.misc.SCDetect(luma, threshold=0.12)
         rgb = core.std.CopyFrameProps(rgb, sc, props=["_SceneChangeNext", "_SceneChangePrev"])
 
-    args = {}
+    args = {"matrix": {"2020ncl": 9, "709": 1, "170m": 6}[matrix], "align": mult} if gpu_color else {}
     if cfg.get("ab_flag"):
         args["ab_flag"] = cfg["ab_flag"]
     if cfg.get("trt_dir"):
         args["trt_dir"] = cfg["trt_dir"]
     out = core.lotus.RIFE(rgb, onnx=str(onnx), multi_num=multi.numerator, multi_den=multi.denominator,
                           streams=int(cfg.get("streams", 2)), **args)
-    if pad_w or pad_h:
-        out = core.std.Crop(out, right=pad_w, bottom=pad_h)
-    core.resize.Bicubic(out, format=vs.YUV420P10, matrix_s=matrix, range_s="limited").set_output()
+    if gpu_color:
+        out.set_output()
+    else:
+        if pad_w or pad_h:
+            out = core.std.Crop(out, right=pad_w, bottom=pad_h)
+        core.resize.Bicubic(out, format=vs.YUV420P10, matrix_s=matrix, range_s="limited").set_output()
