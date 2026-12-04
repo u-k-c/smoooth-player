@@ -51,14 +51,34 @@ public partial class SettingsWindow : Window
             chips.Add(chip);
             FpsChips.Children.Add(chip);
         }
+
+        ShowDefault();
+        Activated += (_, _) => ShowDefault();  // volta das Configuracoes do Windows ja atualizado
+        DefaultChip.Click += (_, _) =>
+        {
+            DefaultChip.IsChecked = false;
+            // o Windows 10/11 nao deixa app nenhum virar padrao sozinho: abre a pagina do Lotus em Aplicativos padrao
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=Lotus") { UseShellExecute = true });
+        };
     }
+
+    private void ShowDefault()
+    {
+        bool isDefault = IsDefaultPlayer();
+        DefaultText.Text = isDefault ? "O Lotus abre seus vídeos com dois cliques." : "Abra vídeos com dois cliques direto no Lotus.";
+        DefaultChip.Visibility = isDefault ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>O Lotus esta escolhido pelo usuario para .mkv e .mp4 (UserChoice do Explorer).</summary>
+    public static bool IsDefaultPlayer() => new[] { ".mkv", ".mp4" }.All(ext =>
+        Microsoft.Win32.Registry.GetValue($@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice", "ProgId", null) is "Lotus.Video");
 
     /// <summary>Desenha a janela num PNG sem abrir nada na tela (Lotus.Player.exe --render-settings arquivo.png).</summary>
     public static int RenderPreview(string path)
     {
         var w = new SettingsWindow(new Settings { InterpTargetFps = 0 },
             "NVIDIA GeForce RTX 5060 Ti · em uso agora: 3%\nCapacidade medida: 1080p 65 quadros/s · 4K 26 quadros/s\n" +
-            "Agora: RIFE 4.6, 1920x1080 23.976 → 72 fps em 144 Hz");
+            "Agora: RIFE 4.25_lite, 1920x1080 23.976 → 72 fps em 144 Hz");
         var content = (UIElement)w.Content;
         w.Content = null;
         var root = new System.Windows.Controls.Border { Background = (System.Windows.Media.Brush)w.Background, Child = content, Width = w.Width, Resources = w.Resources };

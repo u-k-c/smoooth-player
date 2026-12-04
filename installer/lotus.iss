@@ -61,6 +61,7 @@ Root: HKA; Subkey: "Software\Lotus\Capabilities\FileAssociations"; ValueType: st
 
 [Run]
 Filename: "{app}\Lotus.Player.exe"; Description: "Abrir o Lotus"; Flags: nowait postinstall skipifsilent
+Filename: "ms-settings:defaultapps?registeredAppUser=Lotus"; Description: "Definir o Lotus como player padrão"; Flags: shellexec nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; engines TensorRT compilados nesta maquina (refeitos se reinstalar); configuracoes do usuario ficam
