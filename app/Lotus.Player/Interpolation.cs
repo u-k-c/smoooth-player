@@ -110,8 +110,12 @@ public sealed class Interpolation
 
     private static long Gcd(long a, long b) => b == 0 ? Math.Abs(a) : Gcd(b, a % b);
 
-    // ponytail: folga baixa porque o bench mede sem player; o Governor da fase 3 corrige em tempo real
+    // ponytail: folga baixa porque o bench mede sem player; o Governor corrige em tempo real
     public const double Headroom = 1.1;
+
+    // RIFE 4.25/4.26 rende ~65% do 4.6 (fase 0: 55,9 contra 86,5 fps em 1080p 24->60)
+    // ponytail: fator fixo; o Benchmarker pode medir o 4.25 quando o preset Qualidade for o mais usado
+    public const double HeavyModelCost = 0.65;
 
     /// <summary>
     /// Escolhe o fps alvo: primeiro os que encaixam no Hz do monitor (144 Hz -> 72, 120 Hz -> 60...),
@@ -123,7 +127,8 @@ public sealed class Interpolation
         if (!double.IsFinite(srcFps) || srcFps <= 0) srcFps = 23.976;
         if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
         if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
-        var model = s.InterpModel is { Length: > 0 } m && m != "auto" ? m : "4.6";
+        bool autoModel = s.InterpModel is not { Length: > 0 } || s.InterpModel == "auto";
+        var model = autoModel ? "4.6" : s.InterpModel;
         double scale = height > 1080 ? 0.5 : 1.0;
         if (scale < 1 && model is "4.22_lite" or "4.25_lite") model = "4.6";  // os lite nao aceitam scale 0.5
         double cap = SynthCapacity(scale, width, height);
@@ -134,13 +139,18 @@ public sealed class Interpolation
         {
             var clean = Enumerable.Range(1, 6).Select(k => (int)Math.Round(displayFps / k))
                 .Where(t => t >= 48 && t <= 240).OrderByDescending(t => t);
+            // Economia: o menor fps de cadencia limpa (menos GPU e energia)
+            if (s.InterpPreset == Presets.Economy) clean = clean.OrderBy(t => t);
             candidates = clean.Concat(new[] { 60, 48 }.Where(t => t <= displayFps + 1)).Distinct();
         }
         foreach (var fps in candidates)
         {
             if (fps < srcFps * 1.5) continue;  // ganho pequeno demais
-            if (cap >= SynthNeeded(srcFps, fps) * Headroom || s.InterpTargetFps > 0)
-                return new(true, model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
+            double need = SynthNeeded(srcFps, fps) * Headroom;
+            if (cap < need && s.InterpTargetFps == 0) continue;
+            // Qualidade: modelo mais novo se a GPU der conta do mesmo fps (o 4.25 nao aceita scale 0.5)
+            if (autoModel && s.InterpPreset == Presets.Quality && scale == 1 && cap * HeavyModelCost >= need) model = "4.25";
+            return new(true, model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
         }
         return new(false, "", 0, 0, "a GPU não dá conta desta resolução");
     }
@@ -160,6 +170,11 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: so 2x
         Expect(Plan(s, 59.94, 1920, 1080, 144), false, 0);            // ja e fluido
         Expect(Plan(s, 23.976, 1280, 720, 144), true, 144);           // 720p sobra GPU: 6x
+        var eco = new Settings { InterpPreset = Presets.Economy };
+        Expect(Plan(eco, 23.976, 1920, 1080, 144), true, 48);         // Economia: 2x
+        var q = new Settings { InterpPreset = Presets.Quality };
+        if (Plan(q, 23.976, 1920, 1080, 144).Model != "4.6") throw new Exception("Qualidade: 1080p 72 fps nao cabe no 4.25");
+        if (Plan(q, 23.976, 1280, 720, 60) is not { Model: "4.25", Fps: 60 }) throw new Exception("Qualidade: 720p devia usar 4.25");
         if (Math.Abs(SynthNeeded(24, 72) - 48) > 1e-9 || Math.Abs(SynthNeeded(24, 60) - 48) > 1e-9)
             throw new Exception("SynthNeeded");
         Governor.SelfTest();

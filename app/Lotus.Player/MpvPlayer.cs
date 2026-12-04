@@ -105,6 +105,7 @@ public sealed unsafe class MpvPlayer : IDisposable
             ("[", "add speed -0.25"), ("]", "add speed 0.25"), ("BS", "set speed 1"),
             ("MBTN_FORWARD", "seek 10"), ("MBTN_BACK", "seek -10"),
             ("F1", "script-message lotus interp"), ("t", "script-message lotus interp"),
+            ("p", "script-message lotus settings"),
         ];
         foreach (var (key, cmd) in binds) Mpv.Command(_h, false, "keybind", key, cmd);
     }

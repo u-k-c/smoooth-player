@@ -121,6 +121,7 @@ public partial class MainWindow : Window
             case "open": OpenDialog(); break;
             case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
             case "interp": ToggleInterpolation(); break;
+            case "settings": OpenSettings(); break;
         }
     }
 
@@ -204,6 +205,39 @@ public partial class MainWindow : Window
             _plan = null;
             _bar.SetInterp(_settings.InterpolationEnabled, false, null);
         }
+    }
+
+    private SettingsWindow? _settingsWin;
+
+    private void OpenSettings()
+    {
+        if (_settingsWin is not null) { _settingsWin.Activate(); return; }
+        _settingsWin = new SettingsWindow(_settings, StatusText()) { Owner = this };
+        _settingsWin.Changed += () =>
+        {
+            _settings.Save();
+            if (!_idle) ApplyInterpolation(userToggled: true);
+            else _bar.SetInterp(_settings.InterpolationEnabled && _interp.Available, false, null);
+        };
+        _settingsWin.Closed += (_, _) => _settingsWin = null;
+        _settingsWin.Show();
+    }
+
+    /// <summary>O que a janela de configuracoes mostra em Desempenho.</summary>
+    private string StatusText()
+    {
+        var lines = new List<string>();
+        if (!_interp.Available) lines.Add($"Interpolação indisponível: {_interp.RuntimeError}");
+        if (HwProbe.NvidiaLoad() is { } g) lines.Add($"{g.Name} · em uso agora: {g.Util}%");
+        var m1 = Benchmarker.Measured(1.0);
+        var m2 = Benchmarker.Measured(0.5);
+        lines.Add(m1 is null
+            ? "Capacidade ainda não medida: o app mede sozinho com o player parado e a GPU livre."
+            : $"Capacidade medida: 1080p {m1.Value.SynthFps * m1.Value.Pixels / (1920 * 1080):0} quadros/s" +
+              (m2 is { } c ? $" · 4K {c.SynthFps * c.Pixels / (3840 * 2160):0} quadros/s" : ""));
+        if (_plan is not null)
+            lines.Add($"Agora: RIFE {_plan.Model}, {_plan.Reason}" + (_gov.Paused ? " (pausado: GPU ocupada)" : ""));
+        return string.Join("\n", lines);
     }
 
     /// <summary>Pausa o RIFE quando outro programa toma a GPU e a reproducao comeca a perder quadros.</summary>
@@ -318,6 +352,7 @@ public partial class MainWindow : Window
         _bar.CycleSub += () => _mpv?.Command("cycle", "sub");
         _bar.CycleAudio += () => _mpv?.Command("cycle", "audio");
         _bar.ToggleInterp += ToggleInterpolation;
+        _bar.OpenSettings += OpenSettings;
         _bar.SetInterp(_settings.InterpolationEnabled && _interp.Available, false, null);
         _bar.Open += OpenDialog;
         _bar.SeekTo += s => _mpv?.Command("seek", s.ToString(CultureInfo.InvariantCulture), "absolute");

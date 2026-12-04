@@ -42,6 +42,7 @@
       <TextBlock x:Name="VolText" Text="100" FontSize="12" Foreground="{StaticResource FgDim}" VerticalAlignment="Center" Width="30" Margin="8,0,0,0"/>
 
       <Button x:Name="FullBtn" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE740;" ToolTip="Tela cheia (F)"/>
+      <Button x:Name="SettingsBtn" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE713;" ToolTip="Configurações (P)"/>
       <Button x:Name="InterpBtn" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="Auto" Margin="4,0"
               ToolTip="Interpolação de quadros (F1 / T)">
         <Border x:Name="InterpPill" CornerRadius="13" Padding="11,4" BorderThickness="1" BorderBrush="#40FFFFFF">

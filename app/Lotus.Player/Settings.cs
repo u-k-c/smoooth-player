@@ -26,6 +26,7 @@ public sealed class Settings
     public string InterpModel { get; set; } = "auto";
     /// <summary>0 = automatico (60, ou 48 em 4K).</summary>
     public int InterpTargetFps { get; set; }
+    public string InterpPreset { get; set; } = Presets.Balanced;
     /// <summary>Caminho do vsscript.dll. Vazio = usa a variavel VSSCRIPT_PATH.</summary>
     public string? VsScriptPath { get; set; }
 
@@ -59,3 +60,9 @@ public sealed class Settings
 [JsonSourceGenerationOptions(WriteIndented = true, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals)]
 [JsonSerializable(typeof(Settings))]
 internal sealed partial class SettingsJson : JsonSerializerContext;
+
+/// <summary>Presets de interpolacao (valores gravados no settings.json).</summary>
+public static class Presets
+{
+    public const string Quality = "qualidade", Balanced = "equilibrado", Economy = "economia";
+}

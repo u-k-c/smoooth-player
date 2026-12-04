@@ -8,7 +8,7 @@ namespace Lotus.Player;
 /// <summary>Barra de controles. Nao tem logica de player: so expoe eventos e recebe estado.</summary>
 public partial class ControlsOverlay : Window
 {
-    public event Action? PlayPause, Back, Forward, ToggleMute, ToggleFullscreen, CycleSub, CycleAudio, Open, ToggleInterp;
+    public event Action? PlayPause, Back, Forward, ToggleMute, ToggleFullscreen, CycleSub, CycleAudio, Open, ToggleInterp, OpenSettings;
     public event Action<double>? SeekTo, SeekPreview, VolumeTo;
 
     private bool _dragging, _settingFromPlayer;
@@ -27,6 +27,7 @@ public partial class ControlsOverlay : Window
         AudioBtn.Click += (_, _) => CycleAudio?.Invoke();
         OpenBtn.Click += (_, _) => Open?.Invoke();
         InterpBtn.Click += (_, _) => ToggleInterp?.Invoke();
+        SettingsBtn.Click += (_, _) => OpenSettings?.Invoke();
 
         Seek.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _dragging = true));
         Seek.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) =>
