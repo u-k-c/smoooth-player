@@ -12,6 +12,11 @@ public sealed unsafe class MpvPlayer : IDisposable
 {
     private nint _h;
     private readonly Thread _events;
+    private static readonly string[] Sampled = ["time-pos", "estimated-vf-fps", "container-fps"];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, double> _latest = new();
+
+    /// <summary>Ultimo valor observado de time-pos, estimated-vf-fps ou container-fps (NaN se nao houver).</summary>
+    public double Latest(string name) => _latest.TryGetValue(name, out var v) ? v : double.NaN;
     private readonly Dispatcher _ui;
 
     public event Action<string, object?>? PropertyChanged;
@@ -62,8 +67,10 @@ public sealed unsafe class MpvPlayer : IDisposable
 
         foreach (var (name, fmt) in new[] {
             ("pause", Mpv.FormatFlag), ("duration", Mpv.FormatDouble), ("volume", Mpv.FormatDouble),
-            ("mute", Mpv.FormatFlag), ("idle-active", Mpv.FormatFlag), ("media-title", 1), ("fullscreen", Mpv.FormatFlag) })
+            ("mute", Mpv.FormatFlag), ("idle-active", Mpv.FormatFlag), ("media-title", 1) })
             Mpv.ObserveProperty(_h, 0, name, fmt);
+        // alta frequencia: so guarda o ultimo valor; a UI le no proprio ritmo, sem travar o nucleo do mpv
+        foreach (var name in Sampled) Mpv.ObserveProperty(_h, 1, name, Mpv.FormatDouble);
 
         BindKeys();
         _events = new Thread(EventLoop) { IsBackground = true, Name = "mpv-events" };
@@ -89,6 +96,7 @@ public sealed unsafe class MpvPlayer : IDisposable
             ("PGUP", "playlist-prev"), ("PGDWN", "playlist-next"), ("F12", "screenshot"),
             ("[", "add speed -0.25"), ("]", "add speed 0.25"), ("BS", "set speed 1"),
             ("MBTN_FORWARD", "seek 10"), ("MBTN_BACK", "seek -10"),
+            ("F1", "script-message lotus interp"), ("t", "script-message lotus interp"),
         ];
         foreach (var (key, cmd) in binds) Mpv.Command(_h, false, "keybind", key, cmd);
     }
@@ -106,6 +114,11 @@ public sealed unsafe class MpvPlayer : IDisposable
                 case Mpv.EventId.PropertyChange:
                     var p = (Mpv.EventProperty*)ev->Data;
                     var name = Mpv.Utf8(p->Name)!;
+                    if (ev->ReplyUserdata == 1)
+                    {
+                        _latest[name] = p->Format == Mpv.FormatDouble ? *(double*)p->Data : double.NaN;
+                        break;
+                    }
                     object? value = p->Format switch
                     {
                         Mpv.FormatFlag => *(int*)p->Data != 0,

@@ -8,7 +8,7 @@ namespace Lotus.Player;
 /// <summary>Barra de controles. Nao tem logica de player: so expoe eventos e recebe estado.</summary>
 public partial class ControlsOverlay : Window
 {
-    public event Action? PlayPause, Back, Forward, ToggleMute, ToggleFullscreen, CycleSub, CycleAudio, Open;
+    public event Action? PlayPause, Back, Forward, ToggleMute, ToggleFullscreen, CycleSub, CycleAudio, Open, ToggleInterp;
     public event Action<double>? SeekTo, SeekPreview, VolumeTo;
 
     private bool _dragging, _settingFromPlayer;
@@ -26,6 +26,7 @@ public partial class ControlsOverlay : Window
         SubBtn.Click += (_, _) => CycleSub?.Invoke();
         AudioBtn.Click += (_, _) => CycleAudio?.Invoke();
         OpenBtn.Click += (_, _) => Open?.Invoke();
+        InterpBtn.Click += (_, _) => ToggleInterp?.Invoke();
 
         Seek.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _dragging = true));
         Seek.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) =>
@@ -54,6 +55,21 @@ public partial class ControlsOverlay : Window
     }
 
     public void SetPaused(bool paused) => PlayBtn.Content = paused ? "\uE768" : "\uE769";
+    private static readonly System.Windows.Media.Brush Dim = Freeze(new System.Windows.Media.SolidColorBrush(
+        System.Windows.Media.Color.FromArgb(0x40, 255, 255, 255)));
+
+    private static System.Windows.Media.Brush Freeze(System.Windows.Media.SolidColorBrush b) { b.Freeze(); return b; }
+
+    /// <summary>Pilula "Suave": apagada (desligada), contorno (preparando), cheia (ativa, mostra o fps).</summary>
+    public void SetInterp(bool enabled, bool live, int? fps)
+    {
+        var accent = (System.Windows.Media.Brush)FindResource("Accent");
+        InterpPill.Background = live ? accent : System.Windows.Media.Brushes.Transparent;
+        InterpPill.BorderBrush = enabled ? accent : Dim;
+        InterpPill.Opacity = enabled ? 1 : 0.6;
+        InterpText.Text = !enabled ? "Suave off" : fps is { } f ? $"{f} fps" : "Suave";
+    }
+
     public void SetFullscreen(bool full) => FullBtn.Content = full ? "\uE73F" : "\uE740";
     public void SetTitle(string? title) => TitleText.Text = title ?? "";
 

@@ -29,9 +29,15 @@ public partial class MainWindow : Window
     private DateTime? _autotestStart;
     private double _startupMs;
 
+    private readonly Interpolation _interp;
+    private InterpPlan? _plan;           // plano do video atual quando o filtro esta ligado
+    private DateTime _interpSince;
+    private bool _interpLive;            // filtro entregando o fps alvo
+
     public MainWindow(StartupArgs args)
     {
         _args = args;
+        _interp = new Interpolation(_settings);  // antes do mpv: ajusta PATH/VSSCRIPT_PATH
         InitializeComponent();
         RestoreBounds_();
 
@@ -65,6 +71,7 @@ public partial class MainWindow : Window
         _mpv.FileLoaded += () =>
         {
             _bar.SetDuration(_mpv.GetDouble("duration"));
+            ApplyInterpolation(userToggled: false);
             if (_args.AutotestSeconds > 0 && _autotestStart is null)
             {
                 _autotestStart = DateTime.UtcNow;
@@ -108,13 +115,92 @@ public partial class MainWindow : Window
             case "exit-fullscreen": SetFullscreen(false); break;
             case "open": OpenDialog(); break;
             case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
+            case "interp": ToggleInterpolation(); break;
+        }
+    }
+
+    // ------------------------------------------------------------------ interpolacao
+    private void ToggleInterpolation()
+    {
+        _settings.InterpolationEnabled = !_settings.InterpolationEnabled;
+        if (_plan is not null)
+        {
+            // filtro ja carregado: so troca o byte do A/B, sem reiniciar nada
+            _interp.AbOn = _settings.InterpolationEnabled;
+            Toast(_settings.InterpolationEnabled ? $"Suave: {_plan.Fps} fps" : "Suave desligado (original)");
+            _bar.SetInterp(_settings.InterpolationEnabled, _settings.InterpolationEnabled && _interpLive, _plan.Fps);
+            return;
+        }
+        if (!_interp.Available)
+        {
+            Toast($"Interpolação indisponível: {_interp.RuntimeError}");
+            _settings.InterpolationEnabled = false;
+        }
+        else ApplyInterpolation(userToggled: true);
+        _bar.SetInterp(_settings.InterpolationEnabled, _interpLive, null);
+    }
+
+    private void ApplyInterpolation(bool userToggled)
+    {
+        if (_mpv is null || _idle) return;
+        var plan = _settings.InterpolationEnabled && _interp.Available
+            ? Interpolation.Plan(_settings, _mpv.GetDouble("container-fps"), (int)_mpv.GetLong("width"),
+                (int)_mpv.GetLong("height"), _mpv.GetDouble("display-fps"))
+            : null;
+
+        if (_plan is not null) _mpv.Command("vf", "remove", Interpolation.FilterLabel);
+        _plan = null;
+        _interpLive = false;
+
+        if (plan is not { On: true })
+        {
+            _mpv.SetString("hwdec", _settings.HwDec);  // sem filtro: decodificacao zero-copy
+            if (userToggled) Toast(plan is null ? "Interpolação desligada" : $"Sem interpolação: {plan.Reason}");
+            _bar.SetInterp(_settings.InterpolationEnabled, false, null);
+            return;
+        }
+
+        // o filtro VapourSynth precisa dos quadros na memoria: decodifica na GPU e copia de volta
+        _mpv.SetString("hwdec", "auto-copy-safe");
+        _interp.AbOn = true;
+        _mpv.Command("vf", "add", _interp.Filter(plan));
+        _plan = plan;
+        _interpSince = DateTime.UtcNow;
+        LotusCore.Log(LotusCore.Level.Info, $"interpolacao: RIFE {plan.Model} scale {plan.Scale} -> {plan.Fps} fps ({plan.Reason})");
+        _mpv.ShowText($"Preparando interpolação para {plan.Fps} fps…", 60000);
+        _bar.SetInterp(true, false, plan.Fps);
+    }
+
+    /// <summary>Chamado pelo Tick: confirma que o filtro esta entregando o fps alvo, ou desiste.</summary>
+    private void WatchInterpolation()
+    {
+        if (_plan is null || _interpLive || _mpv is null) return;
+        var vf = _mpv.Latest("estimated-vf-fps");
+        var src = _mpv.Latest("container-fps");
+        if (double.IsFinite(vf) && double.IsFinite(src) && vf > src * 1.3)
+        {
+            _interpLive = true;
+            var dt = (DateTime.UtcNow - _interpSince).TotalSeconds;
+            LotusCore.Log(LotusCore.Level.Info, $"interpolacao ativa: {vf:0.00} fps apos {dt:0.0} s");
+            _mpv.ShowText($"Interpolação ativa · {vf:0.##} fps", 1500);
+            _bar.SetInterp(true, true, _plan.Fps);
+        }
+        else if ((DateTime.UtcNow - _interpSince).TotalSeconds > 180)  // engine TensorRT novo leva ~1 min
+        {
+            LotusCore.Log(LotusCore.Level.Error, "interpolacao nao comecou em 180 s; desligando");
+            Toast("A interpolação não iniciou. Detalhes no log.");
+            _mpv.Command("vf", "remove", Interpolation.FilterLabel);
+            _mpv.SetString("hwdec", _settings.HwDec);
+            _plan = null;
+            _bar.SetInterp(_settings.InterpolationEnabled, false, null);
         }
     }
 
     private void Tick()
     {
         if (_mpv is null) return;
-        if (!_idle) _bar.SetPosition(_mpv.GetDouble("time-pos"));
+        if (!_idle) _bar.SetPosition(_mpv.Latest("time-pos"));
+        WatchInterpolation();
 
         // barra aparece com o mouse e some 2,5 s depois (se estiver tocando)
         Native.GetCursorPos(out var c);
@@ -131,7 +217,7 @@ public partial class MainWindow : Window
             var el = (DateTime.UtcNow - t0).TotalSeconds;
             if ((int)(el * 10) % 30 == 0)
                 LotusCore.Log(LotusCore.Level.Debug, $"autotest t={el:F1} avsync={_mpv.GetDouble("avsync"):F3} " +
-                    $"delayed={_mpv.GetLong("vo-delayed-frame-count")} dfps={_mpv.GetDouble("display-fps"):F1} " +
+                    $"delayed={_mpv.GetLong("vo-delayed-frame-count")} drop={_mpv.GetLong("frame-drop-count")} ab={_interp.AbOn} dfps={_mpv.GetDouble("display-fps"):F1} " +
                     $"speed={_mpv.GetDouble("audio-speed-correction"):F4} ws={Environment.WorkingSet / 1048576}MB");
             if (el >= _args.AutotestSeconds) FinishAutotest();
         }
@@ -203,6 +289,8 @@ public partial class MainWindow : Window
         _bar.ToggleFullscreen += () => SetFullscreen(!_fullscreen);
         _bar.CycleSub += () => _mpv?.Command("cycle", "sub");
         _bar.CycleAudio += () => _mpv?.Command("cycle", "audio");
+        _bar.ToggleInterp += ToggleInterpolation;
+        _bar.SetInterp(_settings.InterpolationEnabled && _interp.Available, false, null);
         _bar.Open += OpenDialog;
         _bar.SeekTo += s => _mpv?.Command("seek", s.ToString(CultureInfo.InvariantCulture), "absolute");
         _bar.SeekPreview += s =>
@@ -273,7 +361,7 @@ public partial class MainWindow : Window
         Key.Space => "SPACE", Key.Left => "LEFT", Key.Right => "RIGHT", Key.Up => "UP", Key.Down => "DOWN",
         Key.Enter => "ENTER", Key.Escape => "ESC", Key.Home => "HOME", Key.PageUp => "PGUP", Key.PageDown => "PGDWN",
         Key.Back => "BS", Key.OemPeriod => ".", Key.OemComma => ",", Key.OemOpenBrackets => "[", Key.Oem6 => "]",
-        Key.F12 => "F12",
+        Key.F12 => "F12", Key.F1 => "F1",
         >= Key.A and <= Key.Z => ((char)('a' + (k - Key.A))).ToString(),
         _ => null,
     };

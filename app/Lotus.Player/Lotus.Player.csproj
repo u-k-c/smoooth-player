@@ -31,6 +31,7 @@
     <LotusCoreDll>$(RepoRoot)native\build\Release\lotus_core.dll</LotusCoreDll>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="vs\*.vpy" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LibMpvDll)" Condition="Exists('$(LibMpvDll)')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LotusCoreDll)" Condition="Exists('$(LotusCoreDll)')" Link="lotus_core.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

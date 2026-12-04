@@ -17,6 +17,7 @@ public partial class App : Application
             MessageBox.Show(ex.Exception.Message, "Lotus", MessageBoxButton.OK, MessageBoxImage.Error);
             ex.Handled = true;
         };
+        if (e.Args is ["--selftest"]) { Shutdown(Interpolation.SelfTest()); return; }
         base.OnStartup(e);
         new MainWindow(StartupArgs.Parse(e.Args)).Show();
     }

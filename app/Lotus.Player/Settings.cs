@@ -20,6 +20,15 @@ public sealed class Settings
     public string SubtitleLanguages { get; set; } = "pt-BR,pt,por,en,eng";
     public string AudioLanguages { get; set; } = "pt-BR,pt,por,ja,jpn,en,eng";
 
+    // ---- interpolacao
+    public bool InterpolationEnabled { get; set; } = true;
+    /// <summary>"auto" ou um modelo RIFE (4.6, 4.25_lite...).</summary>
+    public string InterpModel { get; set; } = "auto";
+    /// <summary>0 = automatico (60, ou 48 em 4K).</summary>
+    public int InterpTargetFps { get; set; }
+    /// <summary>Caminho do vsscript.dll. Vazio = usa a variavel VSSCRIPT_PATH.</summary>
+    public string? VsScriptPath { get; set; }
+
     public static string Dir { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lotus");
     private static string FilePath => Path.Combine(Dir, "settings.json");
