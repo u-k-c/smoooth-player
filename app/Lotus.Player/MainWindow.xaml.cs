@@ -33,11 +33,14 @@ public partial class MainWindow : Window
     private InterpPlan? _plan;           // plano do video atual quando o filtro esta ligado
     private DateTime _interpSince;
     private bool _interpLive;            // filtro entregando o fps alvo
+    private readonly Governor _gov = new();
+    private DateTime _lastBenchTry = DateTime.UtcNow;
 
     public MainWindow(StartupArgs args)
     {
         _args = args;
         _interp = new Interpolation(_settings);  // antes do mpv: ajusta PATH/VSSCRIPT_PATH
+        Benchmarker.Load();
         InitializeComponent();
         RestoreBounds_();
 
@@ -52,7 +55,7 @@ public partial class MainWindow : Window
             WireBar();
         };
         Closing += (_, _) => SaveState();
-        Closed += (_, _) => { _tick.Stop(); _mpv?.Dispose(); };
+        Closed += (_, _) => { _tick.Stop(); Benchmarker.Cancel(); _mpv?.Dispose(); };
         LocationChanged += (_, _) => PlaceBar();
         SizeChanged += (_, _) => PlaceBar();
         StateChanged += (_, _) => PlaceBar();
@@ -70,6 +73,7 @@ public partial class MainWindow : Window
         _mpv.ClientMessage += OnClientMessage;
         _mpv.FileLoaded += () =>
         {
+            Benchmarker.Cancel();
             _bar.SetDuration(_mpv.GetDouble("duration"));
             ApplyInterpolation(userToggled: false);
             if (_args.AutotestSeconds > 0 && _autotestStart is null)
@@ -117,6 +121,7 @@ public partial class MainWindow : Window
             case "open": OpenDialog(); break;
             case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
             case "interp": ToggleInterpolation(); break;
+            case "settings": OpenSettings(); break;
         }
     }
 
@@ -128,6 +133,7 @@ public partial class MainWindow : Window
         {
             // filtro ja carregado: so troca o byte do A/B, sem reiniciar nada
             _interp.AbOn = _settings.InterpolationEnabled;
+            _gov.Reset();
             Toast(_settings.InterpolationEnabled ? $"Suave: {_plan.Fps} fps" : "Suave desligado (original)");
             _bar.SetInterp(_settings.InterpolationEnabled, _settings.InterpolationEnabled && _interpLive, _plan.Fps);
             return;
@@ -155,6 +161,7 @@ public partial class MainWindow : Window
         if (_plan is not null) _mpv.Command("vf", "remove", Interpolation.FilterLabel);
         _plan = null;
         _interpLive = false;
+        _gov.Reset();
 
         if (plan is not { On: true })
         {
@@ -200,11 +207,68 @@ public partial class MainWindow : Window
         }
     }
 
+    private SettingsWindow? _settingsWin;
+
+    private void OpenSettings()
+    {
+        if (_settingsWin is not null) { _settingsWin.Activate(); return; }
+        _settingsWin = new SettingsWindow(_settings, StatusText()) { Owner = this };
+        _settingsWin.Changed += () =>
+        {
+            _settings.Save();
+            if (!_idle) ApplyInterpolation(userToggled: true);
+            else _bar.SetInterp(_settings.InterpolationEnabled && _interp.Available, false, null);
+        };
+        _settingsWin.Closed += (_, _) => _settingsWin = null;
+        _settingsWin.Show();
+    }
+
+    /// <summary>O que a janela de configuracoes mostra em Desempenho.</summary>
+    private string StatusText()
+    {
+        var lines = new List<string>();
+        if (!_interp.Available) lines.Add($"Interpolação indisponível: {_interp.RuntimeError}");
+        if (HwProbe.NvidiaLoad() is { } g) lines.Add($"{g.Name} · em uso agora: {g.Util}%");
+        var hz = _mpv?.GetDouble("display-fps") ?? double.NaN;
+        var vrr = HwProbe.Vrr(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        if (double.IsFinite(hz)) lines.Add($"Monitor: {hz:0} Hz" + (vrr is { } v ? (v ? " · G-SYNC ligado" : " · sem G-SYNC") : ""));
+        var m1 = Benchmarker.Measured(1.0);
+        var m2 = Benchmarker.Measured(0.5);
+        lines.Add(m1 is null
+            ? "Capacidade ainda não medida: o app mede sozinho com o player parado e a GPU livre."
+            : $"Capacidade medida: 1080p {m1.Value.SynthFps * m1.Value.Pixels / (1920 * 1080):0} quadros/s" +
+              (m2 is { } c ? $" · 4K {c.SynthFps * c.Pixels / (3840 * 2160):0} quadros/s" : ""));
+        if (_plan is not null)
+            lines.Add($"Agora: RIFE {_plan.Model}, {_plan.Reason}" + (_gov.Paused ? " (pausado: GPU ocupada)" : ""));
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>Pausa o RIFE quando outro programa toma a GPU e a reproducao comeca a perder quadros.</summary>
+    private void Govern()
+    {
+        if (_plan is null || !_interpLive || !_settings.InterpolationEnabled || _paused || _mpv is null) return;
+        if (_gov.Update(Environment.TickCount64 / 1000.0, _mpv.Latest("frame-drop-count")) is not { } on) return;
+        _interp.AbOn = on;
+        LotusCore.Log(LotusCore.Level.Warn, on ? "governor: tentando o RIFE de novo" : "governor: GPU sem folga, RIFE pausado");
+        if (!on) _mpv.ShowText("GPU ocupada: interpolação pausada", 2500);
+        _bar.SetInterp(true, on, _plan.Fps, busy: !on);
+    }
+
     private void Tick()
     {
         if (_mpv is null) return;
         if (!_idle) _bar.SetPosition(_mpv.Latest("time-pos"));
         WatchInterpolation();
+        Govern();
+        _bar.SetPerf(_plan is not null && _interpLive && _settings.InterpolationEnabled
+            ? $"RIFE {_plan.Model} · {_mpv.Latest("estimated-vf-fps"):0.#} fps entregues · {_mpv.Latest("frame-drop-count"):0} quadros perdidos"
+            : null);
+        // player parado por 1 min: mede a GPU em segundo plano (uma tentativa por minuto)
+        if (_idle && (DateTime.UtcNow - _lastBenchTry).TotalSeconds > 60)
+        {
+            _lastBenchTry = DateTime.UtcNow;
+            Benchmarker.StartIfNeeded(_interp);
+        }
 
         // barra aparece com o mouse e some 2,5 s depois (se estiver tocando)
         Native.GetCursorPos(out var c);
@@ -294,6 +358,7 @@ public partial class MainWindow : Window
         _bar.CycleSub += () => _mpv?.Command("cycle", "sub");
         _bar.CycleAudio += () => _mpv?.Command("cycle", "audio");
         _bar.ToggleInterp += ToggleInterpolation;
+        _bar.OpenSettings += OpenSettings;
         _bar.SetInterp(_settings.InterpolationEnabled && _interp.Available, false, null);
         _bar.Open += OpenDialog;
         _bar.SeekTo += s => _mpv?.Command("seek", s.ToString(CultureInfo.InvariantCulture), "absolute");

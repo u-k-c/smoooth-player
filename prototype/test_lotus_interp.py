@@ -1,6 +1,6 @@
 """Confere o plugin lotus_interp contra o vs-mlrt e mede fps/memoria.
 
-    python test_lotus_interp.py lotus|mlrt|compare [W H MULTI]
+    python test_lotus_interp.py lotus|mlrt|rtx|compare [W H MULTI]
 
 lotus/mlrt: renderiza 240 quadros com um backend e imprime fps e memoria do processo.
 compare: diferenca media por quadro entre os dois (deve ficar perto de 0; fp16 nao e bit a bit).
@@ -47,11 +47,12 @@ def lotus():
                            trt_dir=str(PLUGINS / "vsmlrt-cuda"), streams=2)
 
 
-def mlrt():
+def mlrt(rtx=False):
     from vsmlrt import RIFE, RIFEModel, Backend
     m = int(MULTI) if MULTI.denominator == 1 else MULTI
-    return RIFE(src, multi=m, model=RIFEModel.v4_6, video_player=True,
-                backend=Backend.TRT(fp16=True, output_format=1, num_streams=2, static_shape=True))
+    backend = (Backend.TRT_RTX(fp16=True, num_streams=2, use_cuda_graph=True) if rtx else
+               Backend.TRT(fp16=True, output_format=1, num_streams=2, static_shape=True))
+    return RIFE(src, multi=m, model=RIFEModel.v4_6, video_player=True, backend=backend)
 
 
 class PMC(ctypes.Structure):
@@ -82,7 +83,7 @@ if mode == "compare":
     assert worst < 0.01, "saidas divergem"
     print("OK")
 else:
-    clip = lotus() if mode == "lotus" else mlrt()
+    clip = lotus() if mode == "lotus" else mlrt(rtx=mode == "rtx")
     clip.get_frame(0)  # engine pronto
     t = time.perf_counter()
     for f in clip.frames(prefetch=6):

@@ -32,7 +32,7 @@
     <LotusInterpDll>$(RepoRoot)native\build\Release\lotus_interp.dll</LotusInterpDll>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="vs\*.vpy" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="vs\*.vpy;vs\*.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LibMpvDll)" Condition="Exists('$(LibMpvDll)')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LotusCoreDll)" Condition="Exists('$(LotusCoreDll)')" Link="lotus_core.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LotusInterpDll)" Condition="Exists('$(LotusInterpDll)')" Link="lotus_interp.dll" CopyToOutputDirectory="PreserveNewest" />

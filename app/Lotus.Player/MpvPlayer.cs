@@ -12,10 +12,10 @@ public sealed unsafe class MpvPlayer : IDisposable
 {
     private nint _h;
     private readonly Thread _events;
-    private static readonly string[] Sampled = ["time-pos", "estimated-vf-fps", "container-fps"];
+    private static readonly string[] Sampled = ["time-pos", "estimated-vf-fps", "container-fps", "frame-drop-count"];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, double> _latest = new();
 
-    /// <summary>Ultimo valor observado de time-pos, estimated-vf-fps ou container-fps (NaN se nao houver).</summary>
+    /// <summary>Ultimo valor observado de uma das propriedades em Sampled (NaN se nao houver).</summary>
     public double Latest(string name) => _latest.TryGetValue(name, out var v) ? v : double.NaN;
     private readonly Dispatcher _ui;
 
@@ -105,6 +105,7 @@ public sealed unsafe class MpvPlayer : IDisposable
             ("[", "add speed -0.25"), ("]", "add speed 0.25"), ("BS", "set speed 1"),
             ("MBTN_FORWARD", "seek 10"), ("MBTN_BACK", "seek -10"),
             ("F1", "script-message lotus interp"), ("t", "script-message lotus interp"),
+            ("p", "script-message lotus settings"),
         ];
         foreach (var (key, cmd) in binds) Mpv.Command(_h, false, "keybind", key, cmd);
     }

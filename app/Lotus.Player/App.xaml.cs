@@ -18,6 +18,7 @@ public partial class App : Application
             ex.Handled = true;
         };
         if (e.Args is ["--selftest"]) { Shutdown(Interpolation.SelfTest()); return; }
+        if (e.Args is ["--render-settings", var png]) { Shutdown(SettingsWindow.RenderPreview(png)); return; }
         base.OnStartup(e);
         new MainWindow(StartupArgs.Parse(e.Args)).Show();
     }

@@ -17,7 +17,10 @@ public sealed class Interpolation
     public string? RuntimeError { get; }
     public bool Available => RuntimeError is null;
     private readonly string _script;
-    private readonly string _plugin = Path.Combine(AppContext.BaseDirectory, "lotus_interp.dll");
+    public string Plugin { get; } = Path.Combine(AppContext.BaseDirectory, "lotus_interp.dll");
+    public string TrtDir => _trtDir;
+    public string ModelsDir { get; private set; } = "";
+    public string? PythonExe { get; private set; }
     private string _trtDir = "";
 
     // byte em memoria compartilhada lido pelo .vpy a cada quadro: 1 = interpolado, 0 = original (A/B instantaneo)
@@ -38,50 +41,73 @@ public sealed class Interpolation
         _ab = _abMap.CreateViewAccessor(0, 1);
         AbOn = true;
         _script = Path.Combine(AppContext.BaseDirectory, "vs", "lotus_rife.vpy");
-        RuntimeError = PrepareRuntime(s, out _trtDir) ?? (File.Exists(_plugin) ? null : "lotus_interp.dll ausente");
+        RuntimeError = PrepareRuntime(s, out _trtDir, out var models) ?? (File.Exists(Plugin) ? null : "lotus_interp.dll ausente");
+        ModelsDir = models;
+        if (Available)
+        {
+            PythonExe = Environment.GetEnvironmentVariable("PATH")!.Split(';')
+                .Select(d => Path.Combine(d, "python.exe")).FirstOrDefault(File.Exists);
+        }
         LotusCore.Log(Available ? LotusCore.Level.Info : LotusCore.Level.Warn,
             Available ? "interpolacao: runtime VapourSynth ok" : $"interpolacao indisponivel: {RuntimeError}");
     }
 
-    /// <summary>Coloca Python/VapourSynth no PATH do processo antes de o mpv carregar o VSScript.</summary>
-    private static string? PrepareRuntime(Settings s, out string trtDir)
+    /// <summary>
+    /// Acha o runtime (runtime\ ao lado do exe, montado por tools\build_runtime.ps1; senao o VapourSynth do
+    /// desenvolvedor em VSSCRIPT_PATH) e coloca Python/VapourSynth no PATH antes de o mpv carregar o VSScript.
+    /// </summary>
+    private static string? PrepareRuntime(Settings s, out string trtDir, out string modelsDir)
     {
-        trtDir = "";
-        var vsscript = s.VsScriptPath;
-        if (string.IsNullOrEmpty(vsscript)) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH");
-        // processo aberto antes do "vapoursynth register-install" nao herdou a variavel: le do registro do usuario
-        if (string.IsNullOrEmpty(vsscript)) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH", EnvironmentVariableTarget.User);
-        if (string.IsNullOrEmpty(vsscript) || !File.Exists(vsscript))
-            return "VapourSynth nao encontrado (VSSCRIPT_PATH)";
-        var vsDir = Path.GetDirectoryName(vsscript)!;
-        // ponytail: usa as DLLs do TensorRT que o vs-mlrt instalou; o instalador (fase 5) traz as proprias
-        trtDir = Path.Combine(vsDir, "plugins", "vsmlrt-cuda");
-        if (!File.Exists(Path.Combine(trtDir, "nvinfer_lean_10.dll")))
-            return "runtime TensorRT nao instalado";
-
-        // pip/venv: ...\.venv\Lib\site-packages\vapoursynth\vsscript.dll
-        var paths = new List<string> { vsDir };
-        var venv = Path.GetFullPath(Path.Combine(vsDir, "..", "..", ".."));
-        var cfg = Path.Combine(venv, "pyvenv.cfg");
-        if (File.Exists(cfg))
+        var paths = new List<string>();
+        string vsscript;
+        var rt = Path.Combine(AppContext.BaseDirectory, "runtime");
+        var rtVs = Path.Combine(rt, "python", "Lib", "site-packages", "vapoursynth");
+        if (File.Exists(Path.Combine(rtVs, "vsscript.dll")))
         {
-            paths.Add(Path.Combine(venv, "Scripts"));
-            var home = File.ReadLines(cfg).Select(l => l.Split('=', 2)).FirstOrDefault(p => p[0].Trim() == "home");
-            if (home is not null) paths.Add(home[1].Trim());
+            vsscript = Path.Combine(rtVs, "vsscript.dll");
+            trtDir = Path.Combine(rt, "trt");
+            modelsDir = Path.Combine(rt, "models", "rife");
+            paths.Add(rtVs);
+            paths.Add(Path.Combine(rt, "python"));
         }
+        else
+        {
+            vsscript = s.VsScriptPath ?? "";
+            if (vsscript.Length == 0) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH") ?? "";
+            // processo aberto antes do "vapoursynth register-install" nao herdou a variavel: le do registro do usuario
+            if (vsscript.Length == 0) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH", EnvironmentVariableTarget.User) ?? "";
+            trtDir = modelsDir = "";
+            if (!File.Exists(vsscript)) return "runtime de interpolação não instalado";
+            var vsDir = Path.GetDirectoryName(vsscript)!;
+            // desenvolvimento: DLLs do TensorRT e modelos que o vs-mlrt do prototipo instalou
+            trtDir = Path.Combine(vsDir, "plugins", "vsmlrt-cuda");
+            modelsDir = Path.Combine(vsDir, "plugins", "models", "rife");
+            paths.Add(vsDir);
+            // pip/venv: ...\.venv\Lib\site-packages\vapoursynth\vsscript.dll
+            var venv = Path.GetFullPath(Path.Combine(vsDir, "..", "..", ".."));
+            var cfg = Path.Combine(venv, "pyvenv.cfg");
+            if (File.Exists(cfg))
+            {
+                paths.Add(Path.Combine(venv, "Scripts"));
+                var home = File.ReadLines(cfg).Select(l => l.Split('=', 2)).FirstOrDefault(p => p[0].Trim() == "home");
+                if (home is not null) paths.Add(home[1].Trim());
+            }
+        }
+        if (!File.Exists(Path.Combine(trtDir, "nvinfer_lean_10.dll"))) return "runtime TensorRT não instalado";
+        if (!File.Exists(Path.Combine(modelsDir, "rife_v4.6.onnx"))) return "modelos RIFE não instalados";
         Environment.SetEnvironmentVariable("VSSCRIPT_PATH", vsscript);
         Environment.SetEnvironmentVariable("PATH", string.Join(';', paths) + ";" + Environment.GetEnvironmentVariable("PATH"));
         return null;
     }
 
     /// <summary>
-    /// Capacidade de sintese (quadros gerados/s) do RIFE 4.6, medida na RTX 5060 Ti (issue #1 e bench de 72 fps):
-    /// 1080p scale 1.0 ~65/s; 4K scale 0.5 ~26/s. Escala pelo numero de pixels.
-    /// ponytail: calibracao de uma GPU so; o Benchmarker da fase 3 mede cada maquina e substitui isto.
+    /// Capacidade de sintese (quadros gerados/s) do RIFE 4.6: a medida pelo Benchmarker nesta maquina, ou a da
+    /// RTX 5060 Ti (1080p scale 1.0 ~65/s; 4K scale 0.5 ~26/s). Escala pelo numero de pixels.
     /// </summary>
     public static double SynthCapacity(double scale, int width, int height)
     {
         double px = Math.Max(1, (double)width * height);
+        if (Benchmarker.Measured(scale) is { } m) return m.SynthFps * m.Pixels / px;
         return scale >= 1 ? 65 * (1920.0 * 1080 / px) : 26.5 * (3840.0 * 2160 / px);
     }
 
@@ -101,8 +127,12 @@ public sealed class Interpolation
 
     private static long Gcd(long a, long b) => b == 0 ? Math.Abs(a) : Gcd(b, a % b);
 
-    // ponytail: folga baixa porque o bench mede sem player; o Governor da fase 3 corrige em tempo real
+    // ponytail: folga baixa porque o bench mede sem player; o Governor corrige em tempo real
     public const double Headroom = 1.1;
+
+    // RIFE 4.25/4.26 rende ~65% do 4.6 (fase 0: 55,9 contra 86,5 fps em 1080p 24->60)
+    // ponytail: fator fixo; o Benchmarker pode medir o 4.25 quando o preset Qualidade for o mais usado
+    public const double HeavyModelCost = 0.65;
 
     /// <summary>
     /// Escolhe o fps alvo: primeiro os que encaixam no Hz do monitor (144 Hz -> 72, 120 Hz -> 60...),
@@ -114,7 +144,8 @@ public sealed class Interpolation
         if (!double.IsFinite(srcFps) || srcFps <= 0) srcFps = 23.976;
         if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
         if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
-        var model = s.InterpModel is { Length: > 0 } m && m != "auto" ? m : "4.6";
+        bool autoModel = s.InterpModel is not { Length: > 0 } || s.InterpModel == "auto";
+        var model = autoModel ? "4.6" : s.InterpModel;
         double scale = height > 1080 ? 0.5 : 1.0;
         if (scale < 1 && model is "4.22_lite" or "4.25_lite") model = "4.6";  // os lite nao aceitam scale 0.5
         double cap = SynthCapacity(scale, width, height);
@@ -125,13 +156,18 @@ public sealed class Interpolation
         {
             var clean = Enumerable.Range(1, 6).Select(k => (int)Math.Round(displayFps / k))
                 .Where(t => t >= 48 && t <= 240).OrderByDescending(t => t);
+            // Economia: o menor fps de cadencia limpa (menos GPU e energia)
+            if (s.InterpPreset == Presets.Economy) clean = clean.OrderBy(t => t);
             candidates = clean.Concat(new[] { 60, 48 }.Where(t => t <= displayFps + 1)).Distinct();
         }
         foreach (var fps in candidates)
         {
             if (fps < srcFps * 1.5) continue;  // ganho pequeno demais
-            if (cap >= SynthNeeded(srcFps, fps) * Headroom || s.InterpTargetFps > 0)
-                return new(true, model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
+            double need = SynthNeeded(srcFps, fps) * Headroom;
+            if (cap < need && s.InterpTargetFps == 0) continue;
+            // Qualidade: modelo mais novo se a GPU der conta do mesmo fps (o 4.25 nao aceita scale 0.5)
+            if (autoModel && s.InterpPreset == Presets.Quality && scale == 1 && cap * HeavyModelCost >= need) model = "4.25";
+            return new(true, model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
         }
         return new(false, "", 0, 0, "a GPU não dá conta desta resolução");
     }
@@ -151,15 +187,21 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: so 2x
         Expect(Plan(s, 59.94, 1920, 1080, 144), false, 0);            // ja e fluido
         Expect(Plan(s, 23.976, 1280, 720, 144), true, 144);           // 720p sobra GPU: 6x
+        var eco = new Settings { InterpPreset = Presets.Economy };
+        Expect(Plan(eco, 23.976, 1920, 1080, 144), true, 48);         // Economia: 2x
+        var q = new Settings { InterpPreset = Presets.Quality };
+        if (Plan(q, 23.976, 1920, 1080, 144).Model != "4.6") throw new Exception("Qualidade: 1080p 72 fps nao cabe no 4.25");
+        if (Plan(q, 23.976, 1280, 720, 60) is not { Model: "4.25", Fps: 60 }) throw new Exception("Qualidade: 720p devia usar 4.25");
         if (Math.Abs(SynthNeeded(24, 72) - 48) > 1e-9 || Math.Abs(SynthNeeded(24, 60) - 48) > 1e-9)
             throw new Exception("SynthNeeded");
+        Governor.SelfTest();
         return 0;
     }
 
     /// <summary>Grava os parametros que o .vpy le e devolve a string do filtro para "vf add".</summary>
     public string Filter(InterpPlan p)
     {
-        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, _plugin, _trtDir), InterpJson.Default.InterpConfig);
+        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, Plugin, _trtDir, ModelsDir), InterpJson.Default.InterpConfig);
         Directory.CreateDirectory(Settings.Dir);
         File.WriteAllText(Path.Combine(Settings.Dir, "interp.json"), json);
         // %N% = string de N bytes sem escape: o caminho pode ter ':' e '\'
@@ -169,7 +211,7 @@ public sealed class Interpolation
 }
 
 public sealed record InterpConfig(string model, double scale, int fps, bool scene_detect, int streams, string ab_flag,
-    string plugin, string trt_dir);
+    string plugin, string trt_dir, string models_dir);
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(InterpConfig))]
 internal sealed partial class InterpJson : System.Text.Json.Serialization.JsonSerializerContext;

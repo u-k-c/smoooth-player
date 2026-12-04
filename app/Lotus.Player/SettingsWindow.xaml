@@ -1,0 +1,101 @@
+<Window x:Class="Lotus.Player.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Configurações" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Fg}"
+        FontFamily="{StaticResource UiFont}" FontSize="13">
+  <Window.Resources>
+    <!-- cartao de preset: titulo + descricao, borda de destaque quando escolhido -->
+    <Style x:Key="Card" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="bd" CornerRadius="10" Padding="14,10" BorderThickness="1.5"
+                    BorderBrush="#26FFFFFF" Background="#0DFFFFFF">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#1AFFFFFF"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                <Setter TargetName="bd" Property="Background" Value="#267C5CFF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- "chip" para escolhas curtas (fps alvo) e liga/desliga -->
+    <Style x:Key="Chip" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,6,6"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="bd" CornerRadius="14" Padding="12,5" BorderThickness="1" BorderBrush="#33FFFFFF">
+              <ContentPresenter HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#1AFFFFFF"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="{StaticResource Accent}"/>
+                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBlock" x:Key="Section">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{StaticResource FgDim}"/>
+      <Setter Property="Margin" Value="0,16,0,8"/>
+    </Style>
+  </Window.Resources>
+
+  <StackPanel Margin="20,8,20,20">
+    <DockPanel Margin="0,8,0,0">
+      <ToggleButton x:Name="EnabledChip" DockPanel.Dock="Right" Style="{StaticResource Chip}" Margin="0" Content="Ligada"/>
+      <TextBlock Text="Interpolação de quadros" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    </DockPanel>
+
+    <TextBlock Text="PRESET" Style="{StaticResource Section}"/>
+    <RadioButton x:Name="QualityCard" Style="{StaticResource Card}" GroupName="preset">
+      <StackPanel>
+        <TextBlock Text="Qualidade" FontWeight="SemiBold"/>
+        <TextBlock Text="Modelo mais novo (RIFE 4.25) quando a GPU aguenta o mesmo fps. Menos artefatos em movimento rápido."
+                   TextWrapping="Wrap" Foreground="{StaticResource FgDim}" Margin="0,2,0,0"/>
+      </StackPanel>
+    </RadioButton>
+    <RadioButton x:Name="BalancedCard" Style="{StaticResource Card}" GroupName="preset">
+      <StackPanel>
+        <TextBlock Text="Equilibrado" FontWeight="SemiBold"/>
+        <TextBlock Text="RIFE 4.6 no maior fps que encaixa no seu monitor. Recomendado."
+                   TextWrapping="Wrap" Foreground="{StaticResource FgDim}" Margin="0,2,0,0"/>
+      </StackPanel>
+    </RadioButton>
+    <RadioButton x:Name="EconomyCard" Style="{StaticResource Card}" GroupName="preset">
+      <StackPanel>
+        <TextBlock Text="Economia" FontWeight="SemiBold"/>
+        <TextBlock Text="O menor fps que ainda suaviza (ex.: 48). Menos calor, ruído e energia; bom para notebook."
+                   TextWrapping="Wrap" Foreground="{StaticResource FgDim}" Margin="0,2,0,0"/>
+      </StackPanel>
+    </RadioButton>
+
+    <TextBlock Text="FPS ALVO" Style="{StaticResource Section}"/>
+    <WrapPanel x:Name="FpsChips"/>
+
+    <TextBlock Text="DESEMPENHO" Style="{StaticResource Section}"/>
+    <TextBlock x:Name="StatusText" TextWrapping="Wrap" Foreground="{StaticResource FgDim}" LineHeight="20"/>
+  </StackPanel>
+</Window>

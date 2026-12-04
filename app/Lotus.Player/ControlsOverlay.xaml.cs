@@ -8,7 +8,7 @@ namespace Lotus.Player;
 /// <summary>Barra de controles. Nao tem logica de player: so expoe eventos e recebe estado.</summary>
 public partial class ControlsOverlay : Window
 {
-    public event Action? PlayPause, Back, Forward, ToggleMute, ToggleFullscreen, CycleSub, CycleAudio, Open, ToggleInterp;
+    public event Action? PlayPause, Back, Forward, ToggleMute, ToggleFullscreen, CycleSub, CycleAudio, Open, ToggleInterp, OpenSettings;
     public event Action<double>? SeekTo, SeekPreview, VolumeTo;
 
     private bool _dragging, _settingFromPlayer;
@@ -27,6 +27,7 @@ public partial class ControlsOverlay : Window
         AudioBtn.Click += (_, _) => CycleAudio?.Invoke();
         OpenBtn.Click += (_, _) => Open?.Invoke();
         InterpBtn.Click += (_, _) => ToggleInterp?.Invoke();
+        SettingsBtn.Click += (_, _) => OpenSettings?.Invoke();
 
         Seek.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _dragging = true));
         Seek.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) =>
@@ -60,15 +61,24 @@ public partial class ControlsOverlay : Window
 
     private static System.Windows.Media.Brush Freeze(System.Windows.Media.SolidColorBrush b) { b.Freeze(); return b; }
 
-    /// <summary>Pilula "Suave": apagada (desligada), contorno (preparando), cheia (ativa, mostra o fps).</summary>
-    public void SetInterp(bool enabled, bool live, int? fps)
+    private static readonly System.Windows.Media.Brush Busy = Freeze(new System.Windows.Media.SolidColorBrush(
+        System.Windows.Media.Color.FromRgb(0xF5, 0xA6, 0x23)));
+    private const string InterpTip = "Interpolação de quadros (F1 / T)";
+
+    /// <summary>Pilula "Suave": apagada (desligada), contorno (preparando), cheia (ativa, mostra o fps),
+    /// contorno ambar (pausada pelo Governor: GPU ocupada).</summary>
+    public void SetInterp(bool enabled, bool live, int? fps, bool busy = false)
     {
         var accent = (System.Windows.Media.Brush)FindResource("Accent");
         InterpPill.Background = live ? accent : System.Windows.Media.Brushes.Transparent;
-        InterpPill.BorderBrush = enabled ? accent : Dim;
+        InterpPill.BorderBrush = busy ? Busy : enabled ? accent : Dim;
         InterpPill.Opacity = enabled ? 1 : 0.6;
-        InterpText.Text = !enabled ? "Suave off" : fps is { } f ? $"{f} fps" : "Suave";
+        InterpText.Text = busy ? "GPU ocupada" : !enabled ? "Suave off" : fps is { } f ? $"{f} fps" : "Suave";
+        if (!enabled) InterpBtn.ToolTip = InterpTip;
     }
+
+    /// <summary>Desempenho ao vivo no tooltip da pilula (fps entregue e quadros perdidos).</summary>
+    public void SetPerf(string? perf) => InterpBtn.ToolTip = perf is null ? InterpTip : $"{InterpTip}\n{perf}";
 
     public void SetFullscreen(bool full) => FullBtn.Content = full ? "\uE73F" : "\uE740";
     public void SetTitle(string? title) => TitleText.Text = title ?? "";
