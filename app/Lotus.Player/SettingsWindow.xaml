@@ -73,14 +73,14 @@
     <RadioButton x:Name="QualityCard" Style="{StaticResource Card}" GroupName="preset">
       <StackPanel>
         <TextBlock Text="Qualidade" FontWeight="SemiBold"/>
-        <TextBlock Text="Modelo mais novo (RIFE 4.25) quando a GPU aguenta o mesmo fps. Menos artefatos em movimento rápido."
+        <TextBlock Text="RIFE 4.25 completo sempre, mesmo que o fps fique menor. Menos artefatos em movimento rápido."
                    TextWrapping="Wrap" Foreground="{StaticResource FgDim}" Margin="0,2,0,0"/>
       </StackPanel>
     </RadioButton>
     <RadioButton x:Name="BalancedCard" Style="{StaticResource Card}" GroupName="preset">
       <StackPanel>
         <TextBlock Text="Equilibrado" FontWeight="SemiBold"/>
-        <TextBlock Text="RIFE 4.25 lite no maior fps que encaixa no seu monitor. Recomendado."
+        <TextBlock Text="O maior fps que encaixa no seu monitor (até 3x), com o RIFE 4.25 completo quando a GPU aguenta. Recomendado."
                    TextWrapping="Wrap" Foreground="{StaticResource FgDim}" Margin="0,2,0,0"/>
       </StackPanel>
     </RadioButton>
