@@ -4,7 +4,7 @@
 #
 # Variaveis de ambiente (o run.ps1 define):
 #   SMOOOTH_FPS    alvo de saida: 60 (padrao), 120, 144 ou "display" (usa o Hz do monitor)
-#   SMOOOTH_MODEL  modelo RIFE: 4.22_lite (padrao), 4.6, 4.25_lite, 4.25, 4.26 ...
+#   SMOOOTH_MODEL  modelo RIFE: 4.6 (padrao; 86 fps em 1080p na 5060 Ti), 4.25_lite, 4.22_lite, 4.25, 4.26 ...
 #   SMOOOTH_SCALE  escala do fluxo optico: 1.0 (1080p) ou 0.5 (recomendado para 4K)
 #   SMOOOTH_SC     1 = deteccao de cena (precisa do plugin misc), 0 = desliga
 #   SMOOOTH_AUTO   1 = ignora os tres primeiros e usa o perfil do autotune.py
@@ -29,8 +29,10 @@ MODELS = {
     "4.25_lite": RIFEModel.v4_25_lite,
     "4.26": RIFEModel.v4_26,
 }
-model_name = os.environ.get("SMOOOTH_MODEL", "4.22_lite")
-model = MODELS.get(model_name, RIFEModel.v4_22_lite)
+model_name = os.environ.get("SMOOOTH_MODEL", "4.6")
+if model_name not in MODELS:
+    model_name = "4.6"
+model = MODELS[model_name]
 scale = float(os.environ.get("SMOOOTH_SCALE", "1.0"))
 use_sc = os.environ.get("SMOOOTH_SC", "1") == "1"
 fps_env = os.environ.get("SMOOOTH_FPS", "60")
@@ -46,8 +48,9 @@ if os.environ.get("SMOOOTH_AUTO") == "1":
         by_h = json.loads(prof.read_text(encoding="utf-8"))["by_height"]
         h_key = min(by_h, key=lambda k: abs(int(k) - clip.height))
         pick = by_h[h_key]["choice"]
-        if pick.get("model"):
-            model = MODELS.get(pick["model"], model)
+        if pick.get("model") in MODELS:
+            model_name = pick["model"]
+            model = MODELS[model_name]
             scale = float(pick["scale"])
             fps_env = str(pick["fps"])
         else:
@@ -89,8 +92,9 @@ else:
     w, h = clip.width, clip.height
     rgb = core.resize.Bicubic(clip, format=vs.RGBH, matrix_in_s=matrix, range_in_s="limited")
 
-    # RIFE exige dimensoes multiplas de 32 (ou 64 com scale=0.5): pad e depois crop
-    mult = int(32 / scale)
+    # RIFE exige dimensoes multiplas de 32 (128 no 4.25+), divididas pelo scale: pad e depois crop
+    major, minor = (int(x) for x in model_name.split("_")[0].split(".")[:2])
+    mult = int((128 if (major, minor) >= (4, 25) else 32) / scale)
     pad_w = (mult - w % mult) % mult
     pad_h = (mult - h % mult) % mult
     if pad_w or pad_h:

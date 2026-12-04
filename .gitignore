@@ -11,4 +11,4 @@ out/
 .vs/
 *.user
 *.suo
-third_party/libmpv/
+.venv/
