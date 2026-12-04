@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.engine
+*.plan
+samples/*
+!samples/README.md
+bin/
+obj/
+build/
+out/
+.vs/
+*.user
+*.suo
