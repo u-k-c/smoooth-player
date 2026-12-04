@@ -80,6 +80,7 @@ public partial class MainWindow : Window
         };
         _mpv.EndFile += reason => { if (reason == 4) Toast("Não foi possível abrir o arquivo"); };
         _tick.Start();
+        if (_args.AutotestSeconds > 0) _mpv.SetString("loop-file", "inf");  // testes longos com clipes curtos
         LotusCore.Log(LotusCore.Level.Info, $"mpv pronto; hwdec={_settings.HwDec}");
         if (_args.Files.Length > 0) LoadFiles(_args.Files);
         else ShowIdle(true);
@@ -147,6 +148,9 @@ public partial class MainWindow : Window
             ? Interpolation.Plan(_settings, _mpv.GetDouble("container-fps"), (int)_mpv.GetLong("width"),
                 (int)_mpv.GetLong("height"), _mpv.GetDouble("display-fps"))
             : null;
+        // na bateria o RIFE drena a carga em minutos; so liga se o usuario fixou um fps
+        if (plan is { On: true } && _settings.InterpTargetFps == 0 && HwProbe.OnBattery())
+            plan = plan with { On = false, Reason = "notebook na bateria" };
 
         if (_plan is not null) _mpv.Command("vf", "remove", Interpolation.FilterLabel);
         _plan = null;

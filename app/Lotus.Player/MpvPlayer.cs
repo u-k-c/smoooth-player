@@ -40,6 +40,14 @@ public sealed unsafe class MpvPlayer : IDisposable
         Opt("config", "no");                 // ignora o mpv.conf do usuario: comportamento previsivel
         Opt("vo", "gpu-next");
         Opt("gpu-api", "d3d11");
+        // renderiza na GPU do monitor da janela (com iGPU + placa dedicada, a padrao do Windows e a do
+        // monitor principal; a outra pagaria uma copia entre placas por quadro e perderia quadros)
+        // ponytail: decidido ao abrir; mover a janela para o outro monitor nao troca a GPU
+        if (HwProbe.AdapterFor(wid) is { } adapter)
+        {
+            Opt("d3d11-adapter", adapter);
+            LotusCore.Log(LotusCore.Level.Info, $"GPU de video: {adapter}");
+        }
         Opt("hwdec", s.HwDec);               // zero-copy d3d11va quando nao ha filtro de CPU
         Opt("video-sync", "display-resample");
         Opt("keep-open", "yes");             // no fim, fica no ultimo quadro em vez de fechar
