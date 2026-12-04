@@ -1,6 +1,6 @@
 # ADR 0003 - Como o runtime de interpolacao chega ao usuario
 
-Status: proposto (2026-12-04). Decisao final depois da medida do TensorRT-RTX (abaixo).
+Status: aceito (2026-12-04): opcao 1. O TensorRT-RTX foi medido e perdeu (abaixo).
 
 ## Contexto
 Hoje o app usa o que o prototipo instalou: Python + VapourSynth no venv e as DLLs do TensorRT do vs-mlrt.
@@ -27,6 +27,17 @@ O produto precisa de um runtime proprio. O peso real dele, medido no PC de refer
 Opcao 1 agora, porque e o caminho ja medido: bit a bit igual ao vs-mlrt e 18% mais rapido. Medir a opcao 2
 com a GPU livre (precisa converter o ONNX para fp16) e trocar se ela empatar em fps: o download cai para
 ~250 MB e o primeiro video abre sem esperar a compilacao.
+
+## Medida do TensorRT-RTX (2026-12-04)
+RTX 5060 Ti, 1080p 2,5x, 2 streams, ONNX 4.6 convertido para fp16 (onnxconverter-common), rodadas
+intercaladas com a mesma carga externa na GPU (`prototype/test_lotus_interp.py rtx|lotus`):
+
+| | TensorRT-RTX (vs-mlrt) | lotus_interp (TRT lean) |
+|---|---|---|
+| Saida | 88,0-88,3 fps | **96,7-97,5 fps** |
+| Working set | 2,2 GB | **0,68 GB** |
+
+O RTX e 9% mais lento e usa 1,5 GB a mais de RAM. O download menor nao paga isso.
 
 ## Consequencias
 - Meta: instalador pequeno (app + libmpv, ~60 MB) e runtime no primeiro uso, com progresso na UI.
