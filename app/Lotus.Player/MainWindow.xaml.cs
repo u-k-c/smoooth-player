@@ -34,11 +34,13 @@ public partial class MainWindow : Window
     private DateTime _interpSince;
     private bool _interpLive;            // filtro entregando o fps alvo
     private readonly Governor _gov = new();
+    private DateTime _lastBenchTry = DateTime.UtcNow;
 
     public MainWindow(StartupArgs args)
     {
         _args = args;
         _interp = new Interpolation(_settings);  // antes do mpv: ajusta PATH/VSSCRIPT_PATH
+        Benchmarker.Load();
         InitializeComponent();
         RestoreBounds_();
 
@@ -53,7 +55,7 @@ public partial class MainWindow : Window
             WireBar();
         };
         Closing += (_, _) => SaveState();
-        Closed += (_, _) => { _tick.Stop(); _mpv?.Dispose(); };
+        Closed += (_, _) => { _tick.Stop(); Benchmarker.Cancel(); _mpv?.Dispose(); };
         LocationChanged += (_, _) => PlaceBar();
         SizeChanged += (_, _) => PlaceBar();
         StateChanged += (_, _) => PlaceBar();
@@ -71,6 +73,7 @@ public partial class MainWindow : Window
         _mpv.ClientMessage += OnClientMessage;
         _mpv.FileLoaded += () =>
         {
+            Benchmarker.Cancel();
             _bar.SetDuration(_mpv.GetDouble("duration"));
             ApplyInterpolation(userToggled: false);
             if (_args.AutotestSeconds > 0 && _autotestStart is null)
@@ -220,6 +223,12 @@ public partial class MainWindow : Window
         if (!_idle) _bar.SetPosition(_mpv.Latest("time-pos"));
         WatchInterpolation();
         Govern();
+        // player parado por 1 min: mede a GPU em segundo plano (uma tentativa por minuto)
+        if (_idle && (DateTime.UtcNow - _lastBenchTry).TotalSeconds > 60)
+        {
+            _lastBenchTry = DateTime.UtcNow;
+            Benchmarker.StartIfNeeded(_interp);
+        }
 
         // barra aparece com o mouse e some 2,5 s depois (se estiver tocando)
         Native.GetCursorPos(out var c);

@@ -20,6 +20,37 @@ public static unsafe partial class HwProbe
         return null;
     }
 
+    /// <summary>
+    /// Uso da GPU NVIDIA (0-100) e nome, via NVML (vem com o driver). null sem placa/driver NVIDIA.
+    /// ponytail: so a GPU 0; multi-GPU NVIDIA fica para quando aparecer.
+    /// </summary>
+    public static (int Util, string Name)? NvidiaLoad()
+    {
+        try
+        {
+            if (nvmlInit_v2() != 0) return null;
+            try
+            {
+                if (nvmlDeviceGetHandleByIndex_v2(0, out var dev) != 0 || nvmlDeviceGetUtilizationRates(dev, out var u) != 0) return null;
+                var name = stackalloc byte[96];
+                var n = nvmlDeviceGetName(dev, name, 96) == 0 ? Marshal.PtrToStringUTF8((nint)name) ?? "" : "";
+                return ((int)u.Gpu, n);
+            }
+            finally { nvmlShutdown(); }
+        }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NvmlUtilization { public uint Gpu, Memory; }
+
+    [LibraryImport("nvml.dll")] private static partial int nvmlInit_v2();
+    [LibraryImport("nvml.dll")] private static partial int nvmlShutdown();
+    [LibraryImport("nvml.dll")] private static partial int nvmlDeviceGetHandleByIndex_v2(uint index, out nint device);
+    [LibraryImport("nvml.dll")] private static partial int nvmlDeviceGetUtilizationRates(nint device, out NvmlUtilization u);
+    [LibraryImport("nvml.dll")] private static partial int nvmlDeviceGetName(nint device, byte* name, uint length);
+
     /// <summary>Notebook fora da tomada.</summary>
     public static bool OnBattery() => GetSystemPowerStatus(out var s) && s.ACLineStatus == 0;
 

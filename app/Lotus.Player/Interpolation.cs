@@ -17,7 +17,10 @@ public sealed class Interpolation
     public string? RuntimeError { get; }
     public bool Available => RuntimeError is null;
     private readonly string _script;
-    private readonly string _plugin = Path.Combine(AppContext.BaseDirectory, "lotus_interp.dll");
+    public string Plugin { get; } = Path.Combine(AppContext.BaseDirectory, "lotus_interp.dll");
+    public string TrtDir => _trtDir;
+    public string ModelsDir { get; private set; } = "";
+    public string? PythonExe { get; private set; }
     private string _trtDir = "";
 
     // byte em memoria compartilhada lido pelo .vpy a cada quadro: 1 = interpolado, 0 = original (A/B instantaneo)
@@ -38,7 +41,13 @@ public sealed class Interpolation
         _ab = _abMap.CreateViewAccessor(0, 1);
         AbOn = true;
         _script = Path.Combine(AppContext.BaseDirectory, "vs", "lotus_rife.vpy");
-        RuntimeError = PrepareRuntime(s, out _trtDir) ?? (File.Exists(_plugin) ? null : "lotus_interp.dll ausente");
+        RuntimeError = PrepareRuntime(s, out _trtDir) ?? (File.Exists(Plugin) ? null : "lotus_interp.dll ausente");
+        if (Available)
+        {
+            ModelsDir = Path.Combine(Path.GetDirectoryName(_trtDir)!, "models", "rife");
+            PythonExe = Environment.GetEnvironmentVariable("PATH")!.Split(';')
+                .Select(d => Path.Combine(d, "python.exe")).FirstOrDefault(File.Exists);
+        }
         LotusCore.Log(Available ? LotusCore.Level.Info : LotusCore.Level.Warn,
             Available ? "interpolacao: runtime VapourSynth ok" : $"interpolacao indisponivel: {RuntimeError}");
     }
@@ -75,13 +84,13 @@ public sealed class Interpolation
     }
 
     /// <summary>
-    /// Capacidade de sintese (quadros gerados/s) do RIFE 4.6, medida na RTX 5060 Ti (issue #1 e bench de 72 fps):
-    /// 1080p scale 1.0 ~65/s; 4K scale 0.5 ~26/s. Escala pelo numero de pixels.
-    /// ponytail: calibracao de uma GPU so; o Benchmarker da fase 3 mede cada maquina e substitui isto.
+    /// Capacidade de sintese (quadros gerados/s) do RIFE 4.6: a medida pelo Benchmarker nesta maquina, ou a da
+    /// RTX 5060 Ti (1080p scale 1.0 ~65/s; 4K scale 0.5 ~26/s). Escala pelo numero de pixels.
     /// </summary>
     public static double SynthCapacity(double scale, int width, int height)
     {
         double px = Math.Max(1, (double)width * height);
+        if (Benchmarker.Measured(scale) is { } m) return m.SynthFps * m.Pixels / px;
         return scale >= 1 ? 65 * (1920.0 * 1080 / px) : 26.5 * (3840.0 * 2160 / px);
     }
 
@@ -160,7 +169,7 @@ public sealed class Interpolation
     /// <summary>Grava os parametros que o .vpy le e devolve a string do filtro para "vf add".</summary>
     public string Filter(InterpPlan p)
     {
-        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, _plugin, _trtDir), InterpJson.Default.InterpConfig);
+        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, Plugin, _trtDir), InterpJson.Default.InterpConfig);
         Directory.CreateDirectory(Settings.Dir);
         File.WriteAllText(Path.Combine(Settings.Dir, "interp.json"), json);
         // %N% = string de N bytes sem escape: o caminho pode ter ':' e '\'
