@@ -73,6 +73,12 @@ public sealed unsafe class MpvPlayer : IDisposable
         Opt("screenshot-directory", "~~desktop/");
         Opt("demuxer-max-bytes", "150MiB");  // cache moderado: memoria baixa
         Opt("demuxer-max-back-bytes", "50MiB");
+        // series: abrir um episodio poe a pasta inteira na playlist (o proximo comeca sozinho) e cada
+        // arquivo continua de onde parou, com a faixa de audio e a legenda escolhidas
+        Opt("autocreate-playlist", "filter");
+        Opt("directory-filter-types", "video");
+        Opt("watch-later-dir", System.IO.Path.Combine(Settings.Dir, "retomar"));
+        Opt("watch-later-options", "start,aid,sid");
 
         Check(Mpv.Initialize(_h), "mpv_initialize");
         Mpv.RequestLogMessages(_h, "warn");

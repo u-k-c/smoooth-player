@@ -20,8 +20,56 @@ public partial class App : Application
         if (e.Args is ["--selftest"]) { Shutdown(Interpolation.SelfTest()); return; }
         if (e.Args is ["--render-settings", var png]) { Shutdown(SettingsWindow.RenderPreview(png)); return; }
         base.OnStartup(e);
-        new MainWindow(StartupArgs.Parse(e.Args)).Show();
+        var args = StartupArgs.Parse(e.Args);
+        // uma janela so: dois players com RIFE disputariam a GPU. O segundo passa os arquivos e sai.
+        if (args.AutotestSeconds == 0)
+        {
+            _single = new Mutex(true, @"Local\Lotus.Player", out bool first);
+            if (!first && SendToRunning(args.Files)) { Shutdown(0); return; }
+        }
+        var win = new MainWindow(args);
+        win.Show();
+        if (_single is not null) new Thread(() => Listen(win)) { IsBackground = true, Name = "abrir-com" }.Start();
     }
+
+    private Mutex? _single;
+    private static string PipeName => "Lotus.Player." + Environment.UserName;
+
+    private static bool SendToRunning(string[] files)
+    {
+        try
+        {
+            AllowSetForegroundWindow(-1);  // deixa a janela existente vir para frente
+            using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", PipeName, System.IO.Pipes.PipeDirection.Out);
+            pipe.Connect(2000);
+            using var w = new StreamWriter(pipe);
+            w.Write(string.Join('\n', files.Select(Path.GetFullPath)));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+        {
+            LotusCore.Log(LotusCore.Level.Warn, $"instancia aberta nao respondeu: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void Listen(MainWindow win)
+    {
+        while (true)
+        {
+            try
+            {
+                using var pipe = new System.IO.Pipes.NamedPipeServerStream(PipeName, System.IO.Pipes.PipeDirection.In);
+                pipe.WaitForConnection();
+                var files = new StreamReader(pipe).ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                win.Dispatcher.BeginInvoke(() => win.OpenFromOtherInstance(files));
+            }
+            catch (IOException ex) { LotusCore.Log(LotusCore.Level.Warn, $"abrir-com: {ex.Message}"); Thread.Sleep(500); }
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
 
     protected override void OnExit(ExitEventArgs e)
     {
