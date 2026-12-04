@@ -1,0 +1,34 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nucleo nativo (CMake + MSVC)
+        run: |
+          cmake -S native -B native/build -A x64
+          cmake --build native/build --config Release
+          ctest --test-dir native/build -C Release --output-on-failure
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: libmpv (LGPL)
+        shell: pwsh
+        run: ./tools/fetch_libmpv.ps1
+
+      - name: App (.NET 10 + WPF)
+        run: dotnet publish app/Lotus.Player/Lotus.Player.csproj -c Release -o out/Lotus
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lotus-win-x64
+          path: out/Lotus

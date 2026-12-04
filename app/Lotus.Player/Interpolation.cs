@@ -1,0 +1,169 @@
+using System.IO;
+using System.Text.Json;
+using Lotus.Player.Interop;
+
+namespace Lotus.Player;
+
+/// <summary>O que o Planner decidiu para um video.</summary>
+public sealed record InterpPlan(bool On, string Model, double Scale, int Fps, string Reason);
+
+/// <summary>
+/// Interpolacao via filtro VapourSynth no libmpv. Acha o runtime (Python + VapourSynth + backend RIFE),
+/// escolhe fps/modelo/escala por video e monta o filtro.
+/// </summary>
+public sealed class Interpolation
+{
+    public const string FilterLabel = "@lotus";
+    public string? RuntimeError { get; }
+    public bool Available => RuntimeError is null;
+    private readonly string _script;
+
+    // byte em memoria compartilhada lido pelo .vpy a cada quadro: 1 = interpolado, 0 = original (A/B instantaneo)
+    private readonly string _abName = $"Local\\LotusInterp_{Environment.ProcessId}";
+    private readonly System.IO.MemoryMappedFiles.MemoryMappedFile _abMap;
+    private readonly System.IO.MemoryMappedFiles.MemoryMappedViewAccessor _ab;
+
+    /// <summary>Liga/desliga o RIFE no filtro ja carregado, sem reiniciar nada.</summary>
+    public bool AbOn
+    {
+        get => _ab.ReadByte(0) != 0;
+        set => _ab.Write(0, (byte)(value ? 1 : 0));
+    }
+
+    public Interpolation(Settings s)
+    {
+        _abMap = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(_abName, 1);
+        _ab = _abMap.CreateViewAccessor(0, 1);
+        AbOn = true;
+        _script = Path.Combine(AppContext.BaseDirectory, "vs", "lotus_rife.vpy");
+        RuntimeError = PrepareRuntime(s);
+        LotusCore.Log(Available ? LotusCore.Level.Info : LotusCore.Level.Warn,
+            Available ? "interpolacao: runtime VapourSynth ok" : $"interpolacao indisponivel: {RuntimeError}");
+    }
+
+    /// <summary>Coloca Python/VapourSynth no PATH do processo antes de o mpv carregar o VSScript.</summary>
+    private static string? PrepareRuntime(Settings s)
+    {
+        var vsscript = s.VsScriptPath;
+        if (string.IsNullOrEmpty(vsscript)) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH");
+        // processo aberto antes do "vapoursynth register-install" nao herdou a variavel: le do registro do usuario
+        if (string.IsNullOrEmpty(vsscript)) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH", EnvironmentVariableTarget.User);
+        if (string.IsNullOrEmpty(vsscript) || !File.Exists(vsscript))
+            return "VapourSynth nao encontrado (VSSCRIPT_PATH)";
+        var vsDir = Path.GetDirectoryName(vsscript)!;
+        if (!File.Exists(Path.Combine(vsDir, "plugins", "vstrt.dll")))
+            return "backend TensorRT (vstrt.dll) nao instalado";
+
+        // pip/venv: ...\.venv\Lib\site-packages\vapoursynth\vsscript.dll
+        var paths = new List<string> { vsDir };
+        var venv = Path.GetFullPath(Path.Combine(vsDir, "..", "..", ".."));
+        var cfg = Path.Combine(venv, "pyvenv.cfg");
+        if (File.Exists(cfg))
+        {
+            paths.Add(Path.Combine(venv, "Scripts"));
+            var home = File.ReadLines(cfg).Select(l => l.Split('=', 2)).FirstOrDefault(p => p[0].Trim() == "home");
+            if (home is not null) paths.Add(home[1].Trim());
+        }
+        Environment.SetEnvironmentVariable("VSSCRIPT_PATH", vsscript);
+        Environment.SetEnvironmentVariable("PATH", string.Join(';', paths) + ";" + Environment.GetEnvironmentVariable("PATH"));
+        return null;
+    }
+
+    /// <summary>
+    /// Capacidade de sintese (quadros gerados/s) do RIFE 4.6, medida na RTX 5060 Ti (issue #1 e bench de 72 fps):
+    /// 1080p scale 1.0 ~65/s; 4K scale 0.5 ~26/s. Escala pelo numero de pixels.
+    /// ponytail: calibracao de uma GPU so; o Benchmarker da fase 3 mede cada maquina e substitui isto.
+    /// </summary>
+    public static double SynthCapacity(double scale, int width, int height)
+    {
+        double px = Math.Max(1, (double)width * height);
+        return scale >= 1 ? 65 * (1920.0 * 1080 / px) : 26.5 * (3840.0 * 2160 / px);
+    }
+
+    /// <summary>Quadros que o RIFE precisa gerar por segundo (os que coincidem com originais saem de graca).</summary>
+    public static double SynthNeeded(double src, double tgt)
+    {
+        // multiplicador como fracao pequena (23.976 -> 72 vira 3/1: o .vpy aplica o 1000/1001 no alvo)
+        double r = tgt / src;
+        for (int den = 1; den <= 10; den++)
+        {
+            double num = Math.Round(r * den);
+            if (Math.Abs(r * den - num) < 0.01 * den)
+                return tgt - tgt / (num / Gcd((long)num, den));
+        }
+        return tgt;  // multiplicador "torto": quase todo quadro e sintetizado
+    }
+
+    private static long Gcd(long a, long b) => b == 0 ? Math.Abs(a) : Gcd(b, a % b);
+
+    // ponytail: folga baixa porque o bench mede sem player; o Governor da fase 3 corrige em tempo real
+    public const double Headroom = 1.1;
+
+    /// <summary>
+    /// Escolhe o fps alvo: primeiro os que encaixam no Hz do monitor (144 Hz -> 72, 120 Hz -> 60...),
+    /// do maior para o menor, que a GPU aguenta com folga; senao 60 ou 48; senao desliga.
+    /// </summary>
+    public static InterpPlan Plan(Settings s, double srcFps, int width, int height, double displayFps)
+    {
+        if (height <= 0) return new(false, "", 0, 0, "sem vídeo");
+        if (!double.IsFinite(srcFps) || srcFps <= 0) srcFps = 23.976;
+        if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
+        if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
+        var model = s.InterpModel is { Length: > 0 } m && m != "auto" ? m : "4.6";
+        double scale = height > 1080 ? 0.5 : 1.0;
+        if (scale < 1 && model is "4.22_lite" or "4.25_lite") model = "4.6";  // os lite nao aceitam scale 0.5
+        double cap = SynthCapacity(scale, width, height);
+
+        IEnumerable<int> candidates;
+        if (s.InterpTargetFps > 0) candidates = [s.InterpTargetFps];
+        else
+        {
+            var clean = Enumerable.Range(1, 6).Select(k => (int)Math.Round(displayFps / k))
+                .Where(t => t >= 48 && t <= 240).OrderByDescending(t => t);
+            candidates = clean.Concat(new[] { 60, 48 }.Where(t => t <= displayFps + 1)).Distinct();
+        }
+        foreach (var fps in candidates)
+        {
+            if (fps < srcFps * 1.5) continue;  // ganho pequeno demais
+            if (cap >= SynthNeeded(srcFps, fps) * Headroom || s.InterpTargetFps > 0)
+                return new(true, model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
+        }
+        return new(false, "", 0, 0, "a GPU não dá conta desta resolução");
+    }
+
+    /// <summary>Checagem rapida do Planner: Lotus.Player.exe --selftest (sai com codigo 0 se passar).</summary>
+    public static int SelfTest()
+    {
+        var s = new Settings();
+        void Expect(InterpPlan p, bool on, int fps, double scale = 1.0)
+        {
+            if (p.On != on || (on && (p.Fps != fps || p.Scale != scale)))
+                throw new Exception($"Planner: esperado on={on} fps={fps} scale={scale}, veio {p}");
+        }
+        Expect(Plan(s, 23.976, 1920, 1080, 144), true, 72);           // 144 Hz: 3x, cadencia limpa
+        Expect(Plan(s, 23.976, 1920, 1080, 60), true, 60);            // 60 Hz: 2.5x
+        Expect(Plan(s, 23.976, 1920, 1080, 120), true, 60);           // 120 Hz: 5x nao cabe, 60 encaixa (2x)
+        Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: so 2x
+        Expect(Plan(s, 59.94, 1920, 1080, 144), false, 0);            // ja e fluido
+        Expect(Plan(s, 23.976, 1280, 720, 144), true, 144);           // 720p sobra GPU: 6x
+        if (Math.Abs(SynthNeeded(24, 72) - 48) > 1e-9 || Math.Abs(SynthNeeded(24, 60) - 48) > 1e-9)
+            throw new Exception("SynthNeeded");
+        return 0;
+    }
+
+    /// <summary>Grava os parametros que o .vpy le e devolve a string do filtro para "vf add".</summary>
+    public string Filter(InterpPlan p)
+    {
+        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName), InterpJson.Default.InterpConfig);
+        Directory.CreateDirectory(Settings.Dir);
+        File.WriteAllText(Path.Combine(Settings.Dir, "interp.json"), json);
+        // %N% = string de N bytes sem escape: o caminho pode ter ':' e '\'
+        int n = System.Text.Encoding.UTF8.GetByteCount(_script);
+        return $"{FilterLabel}:vapoursynth=file=%{n}%{_script}:buffered-frames=8:concurrent-frames=4";
+    }
+}
+
+public sealed record InterpConfig(string model, double scale, int fps, bool scene_detect, int streams, string ab_flag);
+
+[System.Text.Json.Serialization.JsonSerializable(typeof(InterpConfig))]
+internal sealed partial class InterpJson : System.Text.Json.Serialization.JsonSerializerContext;
