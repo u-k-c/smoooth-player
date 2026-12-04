@@ -1,11 +1,11 @@
 # Smoooth - roda o prototipo: mpv + VapourSynth + RIFE (TensorRT)
 # Uso:  .\run.ps1 C:\videos\teste.mkv -Auto              (usa o perfil do autotune.py)
-#       .\run.ps1 C:\videos\teste.mkv [-Fps 60|120|144|display] [-Model 4.22_lite] [-Scale 1.0]
+#       .\run.ps1 C:\videos\teste.mkv [-Fps 60|120|144|display] [-Model 4.6] [-Scale 1.0]
 param(
   [Parameter(Mandatory=$true)][string]$Video,
   [switch]$Auto,
   [string]$Fps = "60",
-  [string]$Model = "4.22_lite",
+  [string]$Model = "4.6",
   [string]$Scale = "1.0",
   [string]$Mpv = "mpv.exe"
 )

@@ -4,17 +4,18 @@ Objetivo: responder com números, em 1 a 2 dias, a pergunta "o RIFE em TensorRT
 segura 24→60 em tempo real na RTX 5060 Ti, em 1080p e em 4K?". Não escreve
 código de produto: usa mpv + VapourSynth + vs-mlrt, o mesmo caminho que o SVP usa.
 
-> Não testei estes scripts no Windows (fiz no container, contra o `vsmlrt.py`
-> 3.23.2 da branch master). Se algo quebrar, o erro mais provável é de caminho
-> de plugin, não de lógica: rode `check_env.ps1` e me mande a saída.
+> Testado em 2026-12-04 no PC de desenvolvimento (RTX 5060 Ti, Python 3.14,
+> VapourSynth R79, vs-mlrt v15.16). Resultados na issue #1. Se algo quebrar,
+> rode `check_env.ps1` e mande a saída.
 
 ## 1. Instalar (uma vez)
 
 | Peça | Versão de referência (dez/2026) | Onde |
 |---|---|---|
 | Driver NVIDIA | R580 ou mais novo (CUDA 13 exige) | nvidia.com |
-| Python | 3.12 ou 3.13, 64 bits | python.org |
-| VapourSynth | R74+ via pip (o R74 mudou a pasta de plugins) | `pip install vapoursynth` |
+| Python | 3.12 a 3.14, 64 bits | python.org |
+| VapourSynth | **R79** via pip. O R80+ recusa plugins API 3, e o `vstrt.dll` do vs-mlrt v15.16 ainda é API 3 | `pip install vapoursynth==79` |
+| onnx | necessário para `scale` diferente de 1.0 | `pip install onnx` |
 | vs-mlrt | v15.16 (TensorRT 10.16, CUDA 13.2); evite as v16.x "test" | github.com/AmusementClub/vs-mlrt/releases |
 | mpv | 0.41/0.42, build Windows x86_64 (shinchiro ou zhongfly) | mpv.io/installation |
 | Leitor p/ benchmark | BestSource (`bs`) | `vsrepo install bs` ou pip |
@@ -22,19 +23,22 @@ código de produto: usa mpv + VapourSynth + vs-mlrt, o mesmo caminho que o SVP u
 
 ```powershell
 # pasta do projeto
-cd C:\dev\smoooth\prototype
-py -3.12 -m venv .venv
+cd <pasta do clone>\prototype
+py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install vapoursynth vsrepo
+pip install vapoursynth==79 vsrepo onnx
 vapoursynth config                 # siga o que ele pedir (VC++ redist etc.)
 vapoursynth register-install       # define VSSCRIPT_PATH para o mpv achar o VS
 python -c "import vapoursynth; print(vapoursynth.get_plugin_dir())"   # anote esta pasta
 ```
 
-vs-mlrt: baixe da release v15.16 o pacote **vsmlrt-windows-x64-tensorrt** e o
-pacote de **modelos** (se o RIFE escolhido não estiver nele, pegue na tag
-`external-models`). Extraia tudo na pasta de plugins anotada acima, de modo que
-fique assim:
+vs-mlrt: baixe da release v15.16 o pacote **vsmlrt-windows-x64-tensorrt** (dois
+volumes, `.7z.001` e `.7z.002`, 2,5 GB) e o pacote de **modelos** (813 MB). Ele
+traz só até o RIFE 4.10: os 4.22+ (`rife_v4.22_lite.7z`, `rife_v4.25_lite.7z`...)
+vêm da tag `external-models`. Esses arquivos extraem `rife\` e `rife_v2\` na raiz,
+então mova as duas pastas para dentro de `models\`. Para extrair, o `7zr.exe` de
+7-zip.org basta (o `vsrepo` também precisa dele no PATH com o nome `7z.exe`).
+Extraia tudo na pasta de plugins anotada acima, de modo que fique assim:
 
 ```
 <plugin_dir>\vstrt.dll
@@ -84,8 +88,8 @@ adaptativo do produto (sem o controlador em tempo real, que vem na fase 3).
 ## 3. Assistir
 
 ```powershell
-.\run.ps1 C:\videos\anime_1080p.mkv -Fps 60 -Model 4.22_lite
-.\run.ps1 C:\videos\filme_4k.mkv -Fps 60 -Model 4.22_lite -Scale 0.5
+.\run.ps1 C:\videos\anime_1080p.mkv -Fps 60 -Model 4.6
+.\run.ps1 C:\videos\filme_4k.mkv -Fps 48 -Model 4.6 -Scale 0.5
 .\run.ps1 C:\videos\jogo_30fps.mp4 -Fps display
 ```
 
@@ -99,7 +103,7 @@ adaptativo do produto (sem o controlador em tempo real, que vem na fase 3).
 
 | Teste | Passa se |
 |---|---|
-| Bench 1080p 24→60, RIFE 4.22 lite | ≥ 80 fps (folga ≥ 1,3x) |
+| Bench 1080p 24→60, RIFE 4.6 | ≥ 80 fps (folga ≥ 1,3x). Medido: 86,5 fps |
 | Bench 1080p 24→120 | ≥ 120 fps (se não, 120/144 fica para modelo mais leve) |
 | Bench 4K 24→60, scale 0.5 | ≥ 60 fps; se só ≥ 48, MVP 4K sai como 24→48 |
 | Player 1080p, 10 min | 0 drops após o aquecimento, áudio sem deriva perceptível |
@@ -107,8 +111,9 @@ adaptativo do produto (sem o controlador em tempo real, que vem na fase 3).
 | Qualidade (olho) | anime com panorâmica e texto, filme com grão: sem "derretimento" óbvio |
 
 Se 1080p passar com folga, o projeto é viável e segue para a fase 1.
-Se não passar, rode de novo com `--streams 3` e com o modelo `4.22_lite`
-antes de concluir qualquer coisa.
+Se não passar, rode de novo com `--streams 3` antes de concluir qualquer coisa.
+Na 5060 Ti o 4.22_lite é mais lento que o 4.6 (55 contra 86 fps): "lite" não
+quer dizer mais rápido que o 4.6, só mais leve que o 4.22 cheio.
 
 ## 5. Linha de base (recomendado)
 

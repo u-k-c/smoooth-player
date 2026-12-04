@@ -61,10 +61,16 @@ def load_source(path: str | None, height: int, frames: int) -> vs.VideoNode:
     return src[start:start + frames]
 
 
-def to_rgbh(clip: vs.VideoNode, scale: float) -> vs.VideoNode:
+def align_for(model: str) -> int:
+    """RIFE 4.25+ exige dimensoes multiplas de 128; os anteriores, de 32."""
+    major, minor = (int(x) for x in model.split("_")[0].split(".")[:2])
+    return 128 if (major, minor) >= (4, 25) else 32
+
+
+def to_rgbh(clip: vs.VideoNode, scale: float, model: str = "4.6") -> vs.VideoNode:
     matrix = "709" if clip.height >= 720 else "170m"
     rgb = core.resize.Bicubic(clip, format=vs.RGBH, matrix_in_s=matrix, range_in_s="limited")
-    mult = int(32 / scale)
+    mult = int(align_for(model) / scale)
     pw, ph = (mult - rgb.width % mult) % mult, (mult - rgb.height % mult) % mult
     if pw or ph:
         rgb = core.std.AddBorders(rgb, right=pw, bottom=ph)
@@ -77,7 +83,7 @@ def run(clip: vs.VideoNode, model: str, target: int, scale: float, streams: int)
     multi = tgt / src_fps
     multi = int(multi) if multi.denominator == 1 else multi
     out = RIFE(
-        to_rgbh(clip, scale), multi=multi, scale=scale, model=MODELS[model],
+        to_rgbh(clip, scale, model), multi=multi, scale=scale, model=MODELS[model],
         backend=Backend.TRT(fp16=True, output_format=1, use_cuda_graph=True,
                             num_streams=streams, static_shape=True),
         video_player=True,
@@ -107,7 +113,7 @@ def main() -> None:
     ap.add_argument("--synthetic", action="store_true")
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--frames", type=int, default=480, help="quadros de ENTRADA medidos")
-    ap.add_argument("--models", nargs="+", default=["4.22_lite", "4.6", "4.25_lite"])
+    ap.add_argument("--models", nargs="+", default=["4.6", "4.25_lite", "4.22_lite"])
     ap.add_argument("--target", nargs="+", type=int, default=[60])
     ap.add_argument("--scale", type=float, default=1.0)
     ap.add_argument("--streams", type=int, default=2)

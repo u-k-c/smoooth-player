@@ -35,8 +35,9 @@ PROFILE = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Smoooth" / "profi
 CANDIDATES = [
     {"model": "4.25", "scale": 1.0, "q": 100},
     {"model": "4.6", "scale": 1.0, "q": 92},
+    {"model": "4.25_lite", "scale": 1.0, "q": 90},
     {"model": "4.22_lite", "scale": 1.0, "q": 88},
-    {"model": "4.22_lite", "scale": 0.5, "q": 75},
+    {"model": "4.6", "scale": 0.5, "q": 75},  # 4.22_lite/4.25_lite nao aceitam scale 0.5
 ]
 HEADROOM = 1.3        # capacidade precisa ser >= 1.3x a demanda
 VRAM_RESERVE_MB = 1500  # deixa espaco para o navegador/jogo/compositor
