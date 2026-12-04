@@ -41,10 +41,10 @@ public sealed class Interpolation
         _ab = _abMap.CreateViewAccessor(0, 1);
         AbOn = true;
         _script = Path.Combine(AppContext.BaseDirectory, "vs", "lotus_rife.vpy");
-        RuntimeError = PrepareRuntime(s, out _trtDir) ?? (File.Exists(Plugin) ? null : "lotus_interp.dll ausente");
+        RuntimeError = PrepareRuntime(s, out _trtDir, out var models) ?? (File.Exists(Plugin) ? null : "lotus_interp.dll ausente");
+        ModelsDir = models;
         if (Available)
         {
-            ModelsDir = Path.Combine(Path.GetDirectoryName(_trtDir)!, "models", "rife");
             PythonExe = Environment.GetEnvironmentVariable("PATH")!.Split(';')
                 .Select(d => Path.Combine(d, "python.exe")).FirstOrDefault(File.Exists);
         }
@@ -52,32 +52,49 @@ public sealed class Interpolation
             Available ? "interpolacao: runtime VapourSynth ok" : $"interpolacao indisponivel: {RuntimeError}");
     }
 
-    /// <summary>Coloca Python/VapourSynth no PATH do processo antes de o mpv carregar o VSScript.</summary>
-    private static string? PrepareRuntime(Settings s, out string trtDir)
+    /// <summary>
+    /// Acha o runtime (runtime\ ao lado do exe, montado por tools\build_runtime.ps1; senao o VapourSynth do
+    /// desenvolvedor em VSSCRIPT_PATH) e coloca Python/VapourSynth no PATH antes de o mpv carregar o VSScript.
+    /// </summary>
+    private static string? PrepareRuntime(Settings s, out string trtDir, out string modelsDir)
     {
-        trtDir = "";
-        var vsscript = s.VsScriptPath;
-        if (string.IsNullOrEmpty(vsscript)) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH");
-        // processo aberto antes do "vapoursynth register-install" nao herdou a variavel: le do registro do usuario
-        if (string.IsNullOrEmpty(vsscript)) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH", EnvironmentVariableTarget.User);
-        if (string.IsNullOrEmpty(vsscript) || !File.Exists(vsscript))
-            return "VapourSynth nao encontrado (VSSCRIPT_PATH)";
-        var vsDir = Path.GetDirectoryName(vsscript)!;
-        // ponytail: usa as DLLs do TensorRT que o vs-mlrt instalou; o instalador (fase 5) traz as proprias
-        trtDir = Path.Combine(vsDir, "plugins", "vsmlrt-cuda");
-        if (!File.Exists(Path.Combine(trtDir, "nvinfer_lean_10.dll")))
-            return "runtime TensorRT nao instalado";
-
-        // pip/venv: ...\.venv\Lib\site-packages\vapoursynth\vsscript.dll
-        var paths = new List<string> { vsDir };
-        var venv = Path.GetFullPath(Path.Combine(vsDir, "..", "..", ".."));
-        var cfg = Path.Combine(venv, "pyvenv.cfg");
-        if (File.Exists(cfg))
+        var paths = new List<string>();
+        string vsscript;
+        var rt = Path.Combine(AppContext.BaseDirectory, "runtime");
+        var rtVs = Path.Combine(rt, "python", "Lib", "site-packages", "vapoursynth");
+        if (File.Exists(Path.Combine(rtVs, "vsscript.dll")))
         {
-            paths.Add(Path.Combine(venv, "Scripts"));
-            var home = File.ReadLines(cfg).Select(l => l.Split('=', 2)).FirstOrDefault(p => p[0].Trim() == "home");
-            if (home is not null) paths.Add(home[1].Trim());
+            vsscript = Path.Combine(rtVs, "vsscript.dll");
+            trtDir = Path.Combine(rt, "trt");
+            modelsDir = Path.Combine(rt, "models", "rife");
+            paths.Add(rtVs);
+            paths.Add(Path.Combine(rt, "python"));
         }
+        else
+        {
+            vsscript = s.VsScriptPath ?? "";
+            if (vsscript.Length == 0) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH") ?? "";
+            // processo aberto antes do "vapoursynth register-install" nao herdou a variavel: le do registro do usuario
+            if (vsscript.Length == 0) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH", EnvironmentVariableTarget.User) ?? "";
+            trtDir = modelsDir = "";
+            if (!File.Exists(vsscript)) return "runtime de interpolação não instalado";
+            var vsDir = Path.GetDirectoryName(vsscript)!;
+            // desenvolvimento: DLLs do TensorRT e modelos que o vs-mlrt do prototipo instalou
+            trtDir = Path.Combine(vsDir, "plugins", "vsmlrt-cuda");
+            modelsDir = Path.Combine(vsDir, "plugins", "models", "rife");
+            paths.Add(vsDir);
+            // pip/venv: ...\.venv\Lib\site-packages\vapoursynth\vsscript.dll
+            var venv = Path.GetFullPath(Path.Combine(vsDir, "..", "..", ".."));
+            var cfg = Path.Combine(venv, "pyvenv.cfg");
+            if (File.Exists(cfg))
+            {
+                paths.Add(Path.Combine(venv, "Scripts"));
+                var home = File.ReadLines(cfg).Select(l => l.Split('=', 2)).FirstOrDefault(p => p[0].Trim() == "home");
+                if (home is not null) paths.Add(home[1].Trim());
+            }
+        }
+        if (!File.Exists(Path.Combine(trtDir, "nvinfer_lean_10.dll"))) return "runtime TensorRT não instalado";
+        if (!File.Exists(Path.Combine(modelsDir, "rife_v4.6.onnx"))) return "modelos RIFE não instalados";
         Environment.SetEnvironmentVariable("VSSCRIPT_PATH", vsscript);
         Environment.SetEnvironmentVariable("PATH", string.Join(';', paths) + ";" + Environment.GetEnvironmentVariable("PATH"));
         return null;
@@ -184,7 +201,7 @@ public sealed class Interpolation
     /// <summary>Grava os parametros que o .vpy le e devolve a string do filtro para "vf add".</summary>
     public string Filter(InterpPlan p)
     {
-        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, Plugin, _trtDir), InterpJson.Default.InterpConfig);
+        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, Plugin, _trtDir, ModelsDir), InterpJson.Default.InterpConfig);
         Directory.CreateDirectory(Settings.Dir);
         File.WriteAllText(Path.Combine(Settings.Dir, "interp.json"), json);
         // %N% = string de N bytes sem escape: o caminho pode ter ':' e '\'
@@ -194,7 +211,7 @@ public sealed class Interpolation
 }
 
 public sealed record InterpConfig(string model, double scale, int fps, bool scene_detect, int streams, string ab_flag,
-    string plugin, string trt_dir);
+    string plugin, string trt_dir, string models_dir);
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(InterpConfig))]
 internal sealed partial class InterpJson : System.Text.Json.Serialization.JsonSerializerContext;
