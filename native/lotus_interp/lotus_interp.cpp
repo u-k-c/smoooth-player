@@ -8,6 +8,9 @@
 //   5/6 = BT.601, 9 = BT.2020 (codigos do VapourSynth/H.273).
 // - ou clip RGBH com largura/altura ja alinhadas (caminho antigo; usado pelo teste contra o vs-mlrt).
 // - onnx no formato "v1" (11 canais: img0 RGB, img1 RGB, timestep, grade x, grade y, 2/(w-1), 2/(h-1)).
+// - onnx so de fluxo (tools/rife_scale.py, saida lotus_flow_mask): roda em meia resolucao e o warp final
+//   acontece no kernel, direto no YUV em resolucao cheia (4K: 50 quadros/s contra 17 do modelo cheio).
+//   So com clip YUV e align multiplo de 64.
 // - O engine TensorRT e compilado uma vez por (modelo, resolucao, GPU, versao) e fica em engine_dir.
 // - lean=1: engine "version compatible" executado pelo nvinfer_lean (35 MB) em vez do nvinfer completo
 //   (358 MB); o completo so e carregado na primeira vez, para compilar.
@@ -130,10 +133,11 @@ struct Interp
     VSVideoInfo vi{};
     int srcFrames = 0, w = 0, h = 0;  // w/h: tamanho do modelo (com pad)
     bool yuv = false;
+    bool half = false;  // modelo so de fluxo (tools/rife_scale.py): roda em meia resolucao, warp final no kernel
     int vw = 0, vh = 0, bits = 8, bytes = 1;  // tamanho e amostra do video
     float kr = 0.2126f, kb = 0.0722f;
     CUmodule mod = nullptr;
-    CUfunction toRgb = nullptr, toYuv = nullptr;
+    CUfunction toRgb = nullptr, toYuv = nullptr, warp = nullptr;
     int64_t num = 2, den = 1;  // multiplicador num/den
     Logger log;
     IRuntime* runtime = nullptr;
@@ -189,6 +193,14 @@ struct Interp
         return cuLaunchKernel(toRgb, (W + 15) / 16, (H + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
     }
 
+    CUresult Warp(const char* aDev, const char* bDev, char* oDev, const char* flowDev, cudaStream_t st) const
+    {
+        CUdeviceptr A = (CUdeviceptr)aDev, B = (CUdeviceptr)bDev, O = (CUdeviceptr)oDev, F = (CUdeviceptr)flowDev;
+        int ww = vw, hh = vh, b = bits, W = w, H = h;
+        void* args[] = {&A, &B, &O, &ww, &hh, &b, &F, &W, &H};
+        return cuLaunchKernel(warp, (Cw() + 15) / 16, (Ch() + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
+    }
+
     CUresult ToYuv(const char* rgbDev, char* yuvDev, cudaStream_t st) const
     {
         CUdeviceptr src = (CUdeviceptr)rgbDev, Y = (CUdeviceptr)yuvDev, U = Y + (size_t)vw * vh * bytes, V = U + (size_t)Cw() * Ch() * bytes;
@@ -217,7 +229,7 @@ struct Interp
             size_t ys = YuvSize();
             Upload(a, s.yuv, s.stream, vsapi);
             Upload(b, s.yuv + ys, s.stream, vsapi);
-            ok = ToRgb(s.yuv, s.in, s.stream) == CUDA_SUCCESS && ToRgb(s.yuv + ys, s.in + 3 * plane, s.stream) == CUDA_SUCCESS;
+            ok = ToRgb(s.yuv, s.in, s.stream) == CUDA_SUCCESS && ToRgb(s.yuv + ys, s.in + 3 * plane, s.stream) == CUDA_SUCCESS;  // toRgb e a de meia resolucao no modo half
         }
         else
             for (int c = 0; c < 3; c++)
@@ -230,7 +242,7 @@ struct Interp
         if (yuv)
         {
             char* o = s.yuv + 2 * YuvSize();
-            ok = ok && ToYuv(s.out, o, s.stream) == CUDA_SUCCESS;
+            ok = ok && (half ? Warp(s.yuv, s.yuv + YuvSize(), o, s.out, s.stream) : ToYuv(s.out, o, s.stream)) == CUDA_SUCCESS;
             size_t off = 0;
             for (int p = 0; p < 3; p++)
             {
@@ -362,14 +374,26 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
     auto onnx = ReadFile(Wide(onnxPath));
     if (onnx.empty()) return "nao consegui ler " + onnxPath;
 
+    // modelo so de fluxo: a saida se chama lotus_flow_mask (o nome esta em texto no protobuf)
+    if (onnx.find("lotus_flow_mask") != std::string::npos)
+    {
+        if (!d.yuv) return "modelo de meia escala precisa de clip YUV 4:2:0";
+        if (d.w % 64 || d.h % 64) return "modelo de meia escala precisa de align multiplo de 64";
+        d.half = true;
+        d.w /= 2;
+        d.h /= 2;
+    }
+
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess) return "nenhuma GPU NVIDIA com CUDA";
     if (d.yuv)
     {
         cudaFree(nullptr);  // cria o contexto primario, que a API do driver usa abaixo
+        std::string sfx = d.bytes == 1 ? "_u8" : "_u16";
         if (cuModuleLoadData(&d.mod, kLotusPtx) != CUDA_SUCCESS ||
-            cuModuleGetFunction(&d.toRgb, d.mod, d.bytes == 1 ? "yuv2rgb_u8" : "yuv2rgb_u16") != CUDA_SUCCESS ||
-            cuModuleGetFunction(&d.toYuv, d.mod, d.bytes == 1 ? "rgb2yuv_u8" : "rgb2yuv_u16") != CUDA_SUCCESS)
+            cuModuleGetFunction(&d.toRgb, d.mod, ((d.half ? "yuv2rgb_half" : "yuv2rgb") + sfx).c_str()) != CUDA_SUCCESS ||
+            cuModuleGetFunction(&d.toYuv, d.mod, ("rgb2yuv" + sfx).c_str()) != CUDA_SUCCESS ||
+            cuModuleGetFunction(&d.warp, d.mod, ("warp" + sfx).c_str()) != CUDA_SUCCESS)
             return "kernels de cor nao carregaram (driver antigo?)";
     }
 
@@ -425,7 +449,7 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
         s.ctx = d.engine->createExecutionContext();
         if (!s.ctx) return "createExecutionContext falhou (VRAM?)";
         if (cudaStreamCreateWithFlags(&s.stream, cudaStreamNonBlocking) != cudaSuccess ||
-            cudaMalloc((void**)&s.in, 11 * plane) != cudaSuccess || cudaMalloc((void**)&s.out, 3 * plane) != cudaSuccess ||
+            cudaMalloc((void**)&s.in, 11 * plane) != cudaSuccess || cudaMalloc((void**)&s.out, (d.half ? 5 : 3) * plane) != cudaSuccess ||
             (d.yuv && cudaMalloc((void**)&s.yuv, 3 * d.YuvSize()) != cudaSuccess))
             return "sem VRAM para os buffers";
         cudaMemcpy(s.in + 7 * plane, grid.data(), 4 * plane, cudaMemcpyHostToDevice);

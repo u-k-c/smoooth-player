@@ -165,16 +165,13 @@ public partial class MainWindow : Window
 
         if (plan is not { On: true })
         {
-            _mpv.SetString("hwdec", _settings.HwDec);  // sem filtro: decodificacao zero-copy
-            _mpv.SetString("interpolation", "yes");
+            UseRife(false);
             if (userToggled) Toast(plan is null ? "Interpolação desligada" : $"Sem interpolação: {plan.Reason}");
             _bar.SetInterp(_settings.InterpolationEnabled, false, null);
             return;
         }
 
-        // o filtro VapourSynth precisa dos quadros na memoria: decodifica na GPU e copia de volta
-        _mpv.SetString("hwdec", "auto-copy-safe");
-        _mpv.SetString("interpolation", "no");   // a saida do RIFE ja tem cadencia limpa
+        UseRife(true);
         _interp.AbOn = true;
         _mpv.Command("vf", "add", _interp.Filter(plan));
         _plan = plan;
@@ -182,6 +179,18 @@ public partial class MainWindow : Window
         LotusCore.Log(LotusCore.Level.Info, $"interpolacao: RIFE {plan.Model} scale {plan.Scale} -> {plan.Fps} fps ({plan.Reason})");
         _mpv.ShowText($"Preparando interpolação para {plan.Fps} fps…", 60000);
         _bar.SetInterp(true, false, plan.Fps);
+    }
+
+    /// <summary>Ajustes do mpv com e sem o filtro RIFE.</summary>
+    private void UseRife(bool on)
+    {
+        // o filtro VapourSynth precisa dos quadros na memoria: com ele decodifica na GPU e copia de volta
+        _mpv!.SetString("hwdec", on ? "auto-copy-safe" : _settings.HwDec);
+        // sem RIFE o oversample tira o tranco; com ele a saida ja tem cadencia limpa
+        _mpv.SetString("interpolation", on ? "no" : "yes");
+        // acima de 200 Hz o display-resample redesenha a cada vsync e disputa a GPU com o RIFE (4K em 300 Hz:
+        // ~0,7 quadro perdido/s); pelo relogio do audio so desenha quadro novo, e o erro de vsync fica < 5 ms
+        _mpv.SetString("video-sync", on && _mpv.GetDouble("display-fps") > 200 ? "audio" : "display-resample");
     }
 
     /// <summary>Chamado pelo Tick: confirma que o filtro esta entregando o fps alvo, ou desiste.</summary>
@@ -203,8 +212,7 @@ public partial class MainWindow : Window
             LotusCore.Log(LotusCore.Level.Error, "interpolacao nao comecou em 180 s; desligando");
             Toast("A interpolação não iniciou. Detalhes no log.");
             _mpv.Command("vf", "remove", Interpolation.FilterLabel);
-            _mpv.SetString("hwdec", _settings.HwDec);
-            _mpv.SetString("interpolation", "yes");
+            UseRife(false);
             _plan = null;
             _bar.SetInterp(_settings.InterpolationEnabled, false, null);
         }

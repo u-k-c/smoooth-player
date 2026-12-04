@@ -7,6 +7,15 @@
 #include <cuda_fp16.h>
 #include <stdint.h>
 
+__device__ void PutRgb(float yy, float cb, float cr, float kr, float kb, __half* dst, size_t i, size_t plane)
+{
+    float r = yy + 2.f * (1.f - kr) * cr, b = yy + 2.f * (1.f - kb) * cb;
+    float g = (yy - kr * r - kb * b) / (1.f - kr - kb);
+    dst[i] = __float2half(r);
+    dst[plane + i] = __float2half(g);
+    dst[2 * plane + i] = __float2half(b);
+}
+
 template <typename T>
 __device__ void YuvToRgb(const T* Y, const T* U, const T* V, int sy, int suv, int w, int h, int bits,
                          float kr, float kb, __half* dst, int W, int H)
@@ -33,11 +42,86 @@ __device__ void YuvToRgb(const T* Y, const T* U, const T* V, int sy, int suv, in
         return (a * (1 - ax) + b * ax) * (1 - ay) + (c * (1 - ax) + d * ax) * ay;
     };
     float cb = (smp(U) - 128.f * s) / (224.f * s), cr = (smp(V) - 128.f * s) / (224.f * s);
-    float r = yy + 2.f * (1.f - kr) * cr, b = yy + 2.f * (1.f - kb) * cb;
-    float g = (yy - kr * r - kb * b) / (1.f - kr - kb);
-    dst[i] = __float2half(r);
-    dst[plane + i] = __float2half(g);
-    dst[2 * plane + i] = __float2half(b);
+    PutRgb(yy, cb, cr, kr, kb, dst, i, plane);
+}
+
+// meia resolucao (entrada do modelo de fluxo): media 2x2 do Y e a amostra de croma que cobre o bloco
+template <typename T>
+__device__ void YuvToRgbHalf(const T* Y, const T* U, const T* V, int sy, int suv, int w, int h, int bits,
+                             float kr, float kb, __half* dst, int W, int H)
+{
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= W || y >= H) return;
+    size_t i = (size_t)y * W + x, plane = (size_t)W * H;
+    if (2 * x >= w || 2 * y >= h)
+    {
+        dst[i] = dst[plane + i] = dst[2 * plane + i] = __float2half(0.f);
+        return;
+    }
+    float s = (float)(1 << (bits - 8));
+    int x1 = min(2 * x + 1, w - 1), y1 = min(2 * y + 1, h - 1);
+    float ys = (float)Y[(size_t)2 * y * sy + 2 * x] + Y[(size_t)2 * y * sy + x1] + Y[(size_t)y1 * sy + 2 * x] + Y[(size_t)y1 * sy + x1];
+    float yy = (ys * 0.25f - 16.f * s) / (219.f * s);
+    float cb = ((float)U[(size_t)y * suv + x] - 128.f * s) / (224.f * s), cr = ((float)V[(size_t)y * suv + x] - 128.f * s) / (224.f * s);
+    PutRgb(yy, cb, cr, kr, kb, dst, i, plane);
+}
+
+// bilinear com borda repetida (o padding "border" do GridSample do RIFE)
+template <typename T>
+__device__ float Bilin(const T* P, int stride, int w, int h, float x, float y)
+{
+    x = fminf(fmaxf(x, 0.f), w - 1.f), y = fminf(fmaxf(y, 0.f), h - 1.f);
+    int x0 = (int)x, y0 = (int)y, x1 = min(x0 + 1, w - 1), y1 = min(y0 + 1, h - 1);
+    float ax = x - x0, ay = y - y0;
+    float a = P[(size_t)y0 * stride + x0], b = P[(size_t)y0 * stride + x1], c = P[(size_t)y1 * stride + x0], d = P[(size_t)y1 * stride + x1];
+    return (a * (1 - ax) + b * ax) * (1 - ay) + (c * (1 - ax) + d * ax) * ay;
+}
+
+// fluxo (em pixels cheios) e peso do quadro a no ponto (px, py) do quadro cheio, a partir da saida em meia
+// resolucao [fx_a, fy_a, fx_b, fy_b, mascara] (W x H): sobe 2x bilinear (half_pixel) como o RIFE faz
+__device__ void FlowAt(const __half* f, int W, int H, float px, float py, float o[5])
+{
+    float hx = fminf(fmaxf((px + 0.5f) * 0.5f - 0.5f, 0.f), W - 1.f), hy = fminf(fmaxf((py + 0.5f) * 0.5f - 0.5f, 0.f), H - 1.f);
+    int x0 = (int)hx, y0 = (int)hy, x1 = min(x0 + 1, W - 1), y1 = min(y0 + 1, H - 1);
+    float ax = hx - x0, ay = hy - y0;
+    size_t plane = (size_t)W * H;
+    for (int c = 0; c < 5; c++)
+    {
+        const __half* p = f + c * plane;
+        float a = __half2float(p[(size_t)y0 * W + x0]), b = __half2float(p[(size_t)y0 * W + x1]);
+        float cc = __half2float(p[(size_t)y1 * W + x0]), d = __half2float(p[(size_t)y1 * W + x1]);
+        o[c] = (a * (1 - ax) + b * ax) * (1 - ay) + (cc * (1 - ax) + d * ax) * ay;
+    }
+    for (int c = 0; c < 4; c++) o[c] *= 2.f;
+    o[4] = 1.f / (1.f + __expf(-o[4]));
+}
+
+// warp + mistura do RIFE direto no YUV (as duas operacoes sao lineares, entao equivalem ao RGB): uma thread
+// por amostra de croma, escreve os 2x2 Y dela. a, b e o: Y+U+V contiguos, w x h, croma (w+1)/2 x (h+1)/2.
+template <typename T>
+__device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, const __half* f, int W, int H)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x, j = blockIdx.y * blockDim.y + threadIdx.y;
+    int cw = (w + 1) / 2, ch = (h + 1) / 2;
+    if (i >= cw || j >= ch) return;
+    float maxv = (float)((1 << bits) - 1), fl[5];
+    for (int dy = 0; dy < 2; dy++)
+        for (int dx = 0; dx < 2; dx++)
+        {
+            int x = 2 * i + dx, y = 2 * j + dy;
+            if (x >= w || y >= h) continue;
+            FlowAt(f, W, H, x, y, fl);
+            float v = fl[4] * Bilin(a, w, w, h, x + fl[0], y + fl[1]) + (1 - fl[4]) * Bilin(b, w, w, h, x + fl[2], y + fl[3]);
+            o[(size_t)y * w + x] = (T)fminf(fmaxf(rintf(v), 0.f), maxv);
+        }
+    FlowAt(f, W, H, 2.f * i, 2.f * j + 0.5f, fl);  // croma: a esquerda na horizontal, centrada na vertical
+    size_t ys = (size_t)w * h, cs = (size_t)cw * ch;
+    for (int p = 0; p < 2; p++)
+    {
+        const T *pa = a + ys + p * cs, *pb = b + ys + p * cs;
+        float v = fl[4] * Bilin(pa, cw, cw, ch, i + fl[0] * 0.5f, j + fl[1] * 0.5f) + (1 - fl[4]) * Bilin(pb, cw, cw, ch, i + fl[2] * 0.5f, j + fl[3] * 0.5f);
+        o[ys + p * cs + (size_t)j * cw + i] = (T)fminf(fmaxf(rintf(v), 0.f), maxv);
+    }
 }
 
 // uma thread por amostra de croma: escreve os 2x2 Y dela e o Cb/Cr ([1 2 1]/4 na horizontal, media na vertical)
@@ -79,6 +163,22 @@ __global__ void yuv2rgb_u8(const uint8_t* Y, const uint8_t* U, const uint8_t* V,
 __global__ void yuv2rgb_u16(const uint16_t* Y, const uint16_t* U, const uint16_t* V, int sy, int suv, int w, int h, int bits, float kr, float kb, __half* dst, int W, int H)
 {
     YuvToRgb(Y, U, V, sy, suv, w, h, bits, kr, kb, dst, W, H);
+}
+__global__ void yuv2rgb_half_u8(const uint8_t* Y, const uint8_t* U, const uint8_t* V, int sy, int suv, int w, int h, int bits, float kr, float kb, __half* dst, int W, int H)
+{
+    YuvToRgbHalf(Y, U, V, sy, suv, w, h, bits, kr, kb, dst, W, H);
+}
+__global__ void yuv2rgb_half_u16(const uint16_t* Y, const uint16_t* U, const uint16_t* V, int sy, int suv, int w, int h, int bits, float kr, float kb, __half* dst, int W, int H)
+{
+    YuvToRgbHalf(Y, U, V, sy, suv, w, h, bits, kr, kb, dst, W, H);
+}
+__global__ void warp_u8(const uint8_t* a, const uint8_t* b, uint8_t* o, int w, int h, int bits, const __half* f, int W, int H)
+{
+    WarpYuv(a, b, o, w, h, bits, f, W, H);
+}
+__global__ void warp_u16(const uint16_t* a, const uint16_t* b, uint16_t* o, int w, int h, int bits, const __half* f, int W, int H)
+{
+    WarpYuv(a, b, o, w, h, bits, f, W, H);
 }
 __global__ void rgb2yuv_u8(const __half* src, int W, int H, uint8_t* Y, uint8_t* U, uint8_t* V, int sy, int suv, int w, int h, int bits, float kr, float kb)
 {
