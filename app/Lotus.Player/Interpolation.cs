@@ -141,6 +141,9 @@ public sealed class Interpolation
     // ponytail: fator fixo; o Benchmarker pode medir o 4.25 quando o preset Qualidade for o mais usado
     public const double HeavyModelCost = 0.65;
 
+    // modelo de meia escala rende ~3x o cheio no mesmo video (4K: 50 contra 16,7 quadros/s, 2026-12-04)
+    public const double HalfScaleGain = 2.9;
+
     /// <summary>
     /// Escolhe o fps alvo: primeiro os que encaixam no Hz do monitor (144 Hz -> 72, 120 Hz -> 60...),
     /// do maior para o menor, que a GPU aguenta com folga; senao 60 ou 48; senao desliga.
@@ -151,13 +154,12 @@ public sealed class Interpolation
         if (!double.IsFinite(srcFps) || srcFps <= 0) srcFps = 23.976;
         if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
         if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
-        // ponytail: 4K precisa de um modelo com scale 0.5 (so o 4.4-4.6 tem, e saem corrompidos); o 4.25 lite
-        // em 4K faz ~17 quadros/s, e 24 -> 48 pede 24. Volta quando houver modelo novo com scale 0.5.
-        if (height > 1440) return new(false, "", 0, 0, "4K: interpolação chega numa próxima versão");
-        bool autoModel = s.InterpModel is not { Length: > 0 } or "auto" or "4.4" or "4.5" or "4.6";
-        var model = autoModel ? DefaultModel : s.InterpModel;
-        const double scale = 1.0;
-        double cap = SynthCapacity(width, height);
+        // acima de 1440p o fluxo sai em meia resolucao (tools/rife_scale.py), que so existe para o modelo padrao
+        bool half = height > 1440;
+        bool autoModel = half || s.InterpModel is not { Length: > 0 } or "auto" or "4.4" or "4.5" or "4.6";
+        var model = autoModel ? DefaultModel : s.InterpModel!;
+        double scale = half ? 0.5 : 1.0;
+        double cap = SynthCapacity(width, height) * (half ? HalfScaleGain : 1);
 
         IEnumerable<int> candidates;
         if (s.InterpTargetFps > 0) candidates = [s.InterpTargetFps];
@@ -175,7 +177,7 @@ public sealed class Interpolation
             double need = SynthNeeded(srcFps, fps) * Headroom;
             if (cap < need && s.InterpTargetFps == 0) continue;
             // Qualidade: o 4.25 completo se a GPU der conta do mesmo fps
-            if (autoModel && s.InterpPreset == Presets.Quality && cap * HeavyModelCost >= need) model = "4.25";
+            if (autoModel && !half && s.InterpPreset == Presets.Quality && cap * HeavyModelCost >= need) model = "4.25";
             return new(true, model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
         }
         return new(false, "", 0, 0, "a GPU não dá conta desta resolução");
@@ -193,7 +195,11 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 1920, 1080, 144), true, 72);           // 144 Hz: 3x, cadencia limpa
         Expect(Plan(s, 23.976, 1920, 1080, 60), true, 60);            // 60 Hz: 2.5x
         Expect(Plan(s, 23.976, 1920, 1080, 120), true, 60);           // 120 Hz: 5x nao cabe, 60 encaixa (2x)
-        Expect(Plan(s, 23.976, 3840, 2160, 60), false, 0);            // 4K: sem modelo com scale 0.5
+        Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: meia escala; 60 (2.5x) gera 48/s, nao cabe
+        Expect(Plan(s, 23.976, 3840, 2160, 144), true, 48, 0.5);      // 144 Hz: 72 nao cabe, 48 encaixa (3 vsyncs)
+        Expect(Plan(s, 23.976, 2560, 1440, 60), true, 48);            // 1440p ainda no modelo cheio
+        if (Plan(new Settings { InterpPreset = Presets.Quality, InterpModel = "4.25" }, 23.976, 3840, 2160, 60).Model != DefaultModel)
+            throw new Exception("4K so tem meia escala do modelo padrao");
         if (Plan(new Settings { InterpModel = "4.6" }, 23.976, 1920, 1080, 60).Model != DefaultModel)
             throw new Exception("4.6 salvo nas configuracoes tem que virar o padrao (sai corrompido)");
         Expect(Plan(s, 59.94, 1920, 1080, 144), false, 0);            // ja e fluido

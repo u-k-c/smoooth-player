@@ -64,6 +64,9 @@ foreach ($dll in $dlls) {
 $m = Join-Path $Out "models\rife"
 New-Item -ItemType Directory -Force $m | Out-Null
 foreach ($f in "rife_v4.25_lite.onnx", "rife_v4.25.onnx") { Copy-Item "$Models\$f" $m -Force }
+# variante de meia escala para acima de 1440p (precisa do pacote onnx no python do PATH)
+python (Join-Path $PSScriptRoot "rife_scale.py") "$m\rife_v4.25_lite.onnx" | Out-Null
+if ($LASTEXITCODE) { throw "rife_scale.py falhou" }
 
 $mb = [int]((Get-ChildItem $Out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
 Write-Host "runtime pronto em $Out ($mb MB)"
