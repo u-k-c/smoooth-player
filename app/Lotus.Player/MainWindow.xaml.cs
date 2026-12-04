@@ -80,6 +80,7 @@ public partial class MainWindow : Window
         };
         _mpv.EndFile += reason => { if (reason == 4) Toast("Não foi possível abrir o arquivo"); };
         _tick.Start();
+        if (_args.AutotestSeconds > 0) _mpv.SetString("loop-file", "inf");  // testes longos com clipes curtos
         LotusCore.Log(LotusCore.Level.Info, $"mpv pronto; hwdec={_settings.HwDec}");
         if (_args.Files.Length > 0) LoadFiles(_args.Files);
         else ShowIdle(true);
