@@ -5,3 +5,8 @@ Regra: nada GPL linkado no binario vendido. Planilha de licencas em docs/licenca
 | Dependencia | Versao | Licenca | Como obter |
 |---|---|---|---|
 | libmpv (build LGPL de zhongfly/mpv-winbuild) | 2026-12-03-6a98198312 | LGPL-2.1+ | `tools\fetch_libmpv.ps1` (nao versionado) |
+| Headers do TensorRT (repo OSS NVIDIA/TensorRT) | v10.16 | Apache-2.0 | `tools\fetch_sdk.ps1` (so para compilar) |
+| CUDA cudart / crt (redist) | 13.2.51 | NVIDIA CUDA EULA (redistribuivel) | `tools\fetch_sdk.ps1`; cudart_static linkado no lotus_interp |
+| VapourSynth4.h | R79 | LGPL-2.1+ | `tools\fetch_sdk.ps1` (so header) |
+| Runtime TensorRT (nvinfer_lean_10, nvinfer_10, nvonnxparser_10) | 10.16 | NVIDIA TensorRT SLA (runtime redistribuivel) | hoje vem do vs-mlrt instalado; o instalador (fase 5) traz as DLLs |
+| Modelos RIFE (Practical-RIFE, ONNX) | 4.6 | MIT | hoje vem do vs-mlrt instalado; `tools/export_onnx.py` (a fazer) gera os nossos |

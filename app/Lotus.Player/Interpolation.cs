@@ -17,6 +17,8 @@ public sealed class Interpolation
     public string? RuntimeError { get; }
     public bool Available => RuntimeError is null;
     private readonly string _script;
+    private readonly string _plugin = Path.Combine(AppContext.BaseDirectory, "lotus_interp.dll");
+    private string _trtDir = "";
 
     // byte em memoria compartilhada lido pelo .vpy a cada quadro: 1 = interpolado, 0 = original (A/B instantaneo)
     private readonly string _abName = $"Local\\LotusInterp_{Environment.ProcessId}";
@@ -36,14 +38,15 @@ public sealed class Interpolation
         _ab = _abMap.CreateViewAccessor(0, 1);
         AbOn = true;
         _script = Path.Combine(AppContext.BaseDirectory, "vs", "lotus_rife.vpy");
-        RuntimeError = PrepareRuntime(s);
+        RuntimeError = PrepareRuntime(s, out _trtDir) ?? (File.Exists(_plugin) ? null : "lotus_interp.dll ausente");
         LotusCore.Log(Available ? LotusCore.Level.Info : LotusCore.Level.Warn,
             Available ? "interpolacao: runtime VapourSynth ok" : $"interpolacao indisponivel: {RuntimeError}");
     }
 
     /// <summary>Coloca Python/VapourSynth no PATH do processo antes de o mpv carregar o VSScript.</summary>
-    private static string? PrepareRuntime(Settings s)
+    private static string? PrepareRuntime(Settings s, out string trtDir)
     {
+        trtDir = "";
         var vsscript = s.VsScriptPath;
         if (string.IsNullOrEmpty(vsscript)) vsscript = Environment.GetEnvironmentVariable("VSSCRIPT_PATH");
         // processo aberto antes do "vapoursynth register-install" nao herdou a variavel: le do registro do usuario
@@ -51,8 +54,10 @@ public sealed class Interpolation
         if (string.IsNullOrEmpty(vsscript) || !File.Exists(vsscript))
             return "VapourSynth nao encontrado (VSSCRIPT_PATH)";
         var vsDir = Path.GetDirectoryName(vsscript)!;
-        if (!File.Exists(Path.Combine(vsDir, "plugins", "vstrt.dll")))
-            return "backend TensorRT (vstrt.dll) nao instalado";
+        // ponytail: usa as DLLs do TensorRT que o vs-mlrt instalou; o instalador (fase 5) traz as proprias
+        trtDir = Path.Combine(vsDir, "plugins", "vsmlrt-cuda");
+        if (!File.Exists(Path.Combine(trtDir, "nvinfer_lean_10.dll")))
+            return "runtime TensorRT nao instalado";
 
         // pip/venv: ...\.venv\Lib\site-packages\vapoursynth\vsscript.dll
         var paths = new List<string> { vsDir };
@@ -154,7 +159,7 @@ public sealed class Interpolation
     /// <summary>Grava os parametros que o .vpy le e devolve a string do filtro para "vf add".</summary>
     public string Filter(InterpPlan p)
     {
-        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName), InterpJson.Default.InterpConfig);
+        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, _plugin, _trtDir), InterpJson.Default.InterpConfig);
         Directory.CreateDirectory(Settings.Dir);
         File.WriteAllText(Path.Combine(Settings.Dir, "interp.json"), json);
         // %N% = string de N bytes sem escape: o caminho pode ter ':' e '\'
@@ -163,7 +168,8 @@ public sealed class Interpolation
     }
 }
 
-public sealed record InterpConfig(string model, double scale, int fps, bool scene_detect, int streams, string ab_flag);
+public sealed record InterpConfig(string model, double scale, int fps, bool scene_detect, int streams, string ab_flag,
+    string plugin, string trt_dir);
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(InterpConfig))]
 internal sealed partial class InterpJson : System.Text.Json.Serialization.JsonSerializerContext;

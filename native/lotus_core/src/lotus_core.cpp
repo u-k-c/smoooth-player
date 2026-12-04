@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <share.h>
 #include <format>
 #include <mutex>
 
@@ -26,7 +27,8 @@ LOTUS_API int lotus_log_open(const wchar_t* path) {
     if (g_file) std::fclose(g_file);
     g_file = nullptr;
     if (!path) return -1;
-    return _wfopen_s(&g_file, path, L"ab") == 0 && g_file ? 0 : -1;
+    g_file = _wfsopen(path, L"ab", _SH_DENYWR);  // outros processos podem ler o log enquanto o app roda
+    return g_file ? 0 : -1;
 }
 
 LOTUS_API void lotus_log(int level, const char* message) {

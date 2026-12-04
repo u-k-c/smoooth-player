@@ -148,6 +148,9 @@ public partial class MainWindow : Window
             ? Interpolation.Plan(_settings, _mpv.GetDouble("container-fps"), (int)_mpv.GetLong("width"),
                 (int)_mpv.GetLong("height"), _mpv.GetDouble("display-fps"))
             : null;
+        // na bateria o RIFE drena a carga em minutos; so liga se o usuario fixou um fps
+        if (plan is { On: true } && _settings.InterpTargetFps == 0 && HwProbe.OnBattery())
+            plan = plan with { On = false, Reason = "notebook na bateria" };
 
         if (_plan is not null) _mpv.Command("vf", "remove", Interpolation.FilterLabel);
         _plan = null;

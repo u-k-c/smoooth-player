@@ -29,11 +29,13 @@
     <RepoRoot>$(MSBuildThisFileDirectory)..\..\</RepoRoot>
     <LibMpvDll>$(RepoRoot)third_party\libmpv\libmpv-2.dll</LibMpvDll>
     <LotusCoreDll>$(RepoRoot)native\build\Release\lotus_core.dll</LotusCoreDll>
+    <LotusInterpDll>$(RepoRoot)native\build\Release\lotus_interp.dll</LotusInterpDll>
   </PropertyGroup>
   <ItemGroup>
     <None Include="vs\*.vpy" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LibMpvDll)" Condition="Exists('$(LibMpvDll)')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LotusCoreDll)" Condition="Exists('$(LotusCoreDll)')" Link="lotus_core.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(LotusInterpDll)" Condition="Exists('$(LotusInterpDll)')" Link="lotus_interp.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

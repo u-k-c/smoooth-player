@@ -11,8 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Nucleo nativo (CMake + MSVC)
+      - name: Nucleo nativo e plugin de interpolacao (CMake + MSVC)
         run: |
+          ./tools/fetch_sdk.ps1
           cmake -S native -B native/build -A x64
           cmake --build native/build --config Release
           ctest --test-dir native/build -C Release --output-on-failure

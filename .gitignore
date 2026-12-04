@@ -12,3 +12,7 @@ out/
 *.user
 *.suo
 .venv/
+third_party/libmpv/
+third_party/tensorrt/
+third_party/cuda/
+third_party/vapoursynth/

@@ -1,0 +1,458 @@
+// lotus_interp: interpolacao RIFE com TensorRT, como plugin VapourSynth (API4).
+//
+//   lotus.RIFE(clip RGBH, onnx, multi_num, multi_den=1, streams=2, engine_dir, trt_dir, ab_flag, lean=1)
+//
+// - clip RGBH com largura/altura ja alinhadas ao que o modelo exige (o .vpy faz o pad).
+// - onnx no formato "v1" (11 canais: img0 RGB, img1 RGB, timestep, grade x, grade y, 2/(w-1), 2/(h-1)).
+// - O engine TensorRT e compilado uma vez por (modelo, resolucao, GPU, versao) e fica em engine_dir.
+// - lean=1: engine "version compatible" executado pelo nvinfer_lean (35 MB) em vez do nvinfer completo
+//   (358 MB); o completo so e carregado na primeira vez, para compilar.
+// - ab_flag: nome de memoria compartilhada de 1 byte; 0 = devolve os quadros originais repetidos (A/B
+//   instantaneo, sem chamar a GPU), 1 = interpola.
+// - Quadro de origem com _SceneChangeNext = 1 nao e interpolado (repete), como no vs-mlrt.
+#include <windows.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <numeric>
+#include <string>
+#include <vector>
+
+#include <VapourSynth4.h>
+#include <cuda.h>
+#include <cuda_runtime_api.h>
+#pragma warning(push)
+#pragma warning(disable : 4100 4996)
+#include <NvInfer.h>
+#include <NvOnnxParser.h>
+#pragma warning(pop)
+
+using namespace nvinfer1;
+
+namespace {
+
+std::wstring Wide(const std::string& s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+std::string ReadFile(const std::wstring& path)
+{
+    std::ifstream f(path, std::ios::binary);
+    return f ? std::string(std::istreambuf_iterator<char>(f), {}) : std::string();
+}
+
+bool WriteFileAtomic(const std::wstring& path, const void* data, size_t size)
+{
+    auto tmp = path + L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        if (!f.write(static_cast<const char*>(data), (std::streamsize)size)) return false;
+    }
+    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+uint64_t Fnv1a(const void* data, size_t size, uint64_t h = 1469598103934665603ull)
+{
+    auto p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+// float -> half (round to nearest even); so precisa de valores normais em [-1, 1]
+uint16_t ToHalf(float f)
+{
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    uint32_t sign = (x >> 16) & 0x8000;
+    int e = int((x >> 23) & 0xff) - 127 + 15;
+    uint32_t m = x & 0x7fffff;
+    if (e <= 0) return (uint16_t)sign;  // subnormal: vira zero (so acontece perto de 0 na grade)
+    uint32_t h = sign | (uint32_t(e) << 10) | (m >> 13);
+    uint32_t rest = m & 0x1fff;
+    if (rest > 0x1000 || (rest == 0x1000 && (h & 1))) h++;
+    return (uint16_t)h;
+}
+
+struct Logger final : ILogger
+{
+    const VSAPI* vsapi = nullptr;
+    VSCore* core = nullptr;
+    void log(Severity s, const char* msg) noexcept override
+    {
+        if (s > Severity::kWARNING || !vsapi || !core) return;
+        vsapi->logMessage(s <= Severity::kERROR ? mtWarning : mtInformation, (std::string("lotus_interp: ") + msg).c_str(), core);
+    }
+};
+
+// DLLs do TensorRT carregadas sob demanda (GetProcAddress: sem import lib, e o nvinfer completo so entra
+// no processo quando e preciso compilar um engine).
+using CreateFn = void* (*)(void*, int32_t);
+using ParserFn = void* (*)(void*, void*, int);
+
+struct TrtDlls
+{
+    std::wstring dir;
+    void* Proc(const wchar_t* dll, const char* name) const
+    {
+        HMODULE m = LoadLibraryExW((dir + L"\\" + dll).c_str(), nullptr,
+                                   LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        return m ? reinterpret_cast<void*>(GetProcAddress(m, name)) : nullptr;
+    }
+};
+
+struct Slot
+{
+    IExecutionContext* ctx = nullptr;
+    cudaStream_t stream = nullptr;
+    char* in = nullptr;
+    char* out = nullptr;
+};
+
+struct Interp
+{
+    VSNode* node = nullptr;
+    VSVideoInfo vi{};
+    int srcFrames = 0, w = 0, h = 0;
+    int64_t num = 2, den = 1;  // multiplicador num/den
+    Logger log;
+    IRuntime* runtime = nullptr;
+    ICudaEngine* engine = nullptr;
+    std::vector<Slot> slots;
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<int> idle;
+    HANDLE abMap = nullptr;
+    const volatile uint8_t* ab = nullptr;
+
+    ~Interp()
+    {
+        for (auto& s : slots)
+        {
+            if (s.stream) cudaStreamSynchronize(s.stream);
+            delete s.ctx;
+            cudaFree(s.in);
+            cudaFree(s.out);
+            if (s.stream) cudaStreamDestroy(s.stream);
+        }
+        delete engine;
+        delete runtime;
+        if (ab) UnmapViewOfFile((LPCVOID)ab);
+        if (abMap) CloseHandle(abMap);
+    }
+
+    size_t Plane() const { return (size_t)w * h * 2; }
+
+    std::string Run(const VSFrame* a, const VSFrame* b, float t, VSFrame* dst, const VSAPI* vsapi)
+    {
+        int si;
+        {
+            std::unique_lock lk(m);
+            cv.wait(lk, [&] { return !idle.empty(); });
+            si = idle.back();
+            idle.pop_back();
+        }
+        Slot& s = slots[si];
+        size_t row = (size_t)w * 2, plane = Plane();
+        // ponytail: copias de memoria paginavel (sincronas); pinned + CUDA graph se a CPU virar gargalo
+        for (int c = 0; c < 3; c++)
+        {
+            cudaMemcpy2DAsync(s.in + c * plane, row, vsapi->getReadPtr(a, c), vsapi->getStride(a, c), row, h, cudaMemcpyHostToDevice, s.stream);
+            cudaMemcpy2DAsync(s.in + (3 + c) * plane, row, vsapi->getReadPtr(b, c), vsapi->getStride(b, c), row, h, cudaMemcpyHostToDevice, s.stream);
+        }
+        cuMemsetD16Async((CUdeviceptr)(s.in + 6 * plane), ToHalf(t), (size_t)w * h, (CUstream)s.stream);
+        bool ok = s.ctx->enqueueV3(s.stream);
+        for (int c = 0; c < 3; c++)
+            cudaMemcpy2DAsync(vsapi->getWritePtr(dst, c), vsapi->getStride(dst, c), s.out + c * plane, row, row, h, cudaMemcpyDeviceToHost, s.stream);
+        cudaError_t e = cudaStreamSynchronize(s.stream);
+        {
+            std::lock_guard lk(m);
+            idle.push_back(si);
+        }
+        cv.notify_one();
+        if (!ok) return "enqueueV3 falhou";
+        if (e != cudaSuccess) return std::string("CUDA: ") + cudaGetErrorString(e);
+        return {};
+    }
+};
+
+const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameData, VSFrameContext* fc, VSCore* core, const VSAPI* vsapi)
+{
+    auto* d = static_cast<Interp*>(instance);
+    int64_t pos = (int64_t)n * d->den;
+    int i = int(pos / d->num);
+    int64_t rem = pos % d->num;
+
+    if (reason == arInitial)
+    {
+        bool on = !d->ab || *d->ab;
+        bool interp = rem && on && i + 1 < d->srcFrames;
+        *frameData = reinterpret_cast<void*>(intptr_t(interp));  // a decisao vale ate o arAllFramesReady
+        vsapi->requestFrameFilter(i, d->node, fc);
+        if (interp) vsapi->requestFrameFilter(i + 1, d->node, fc);
+        return nullptr;
+    }
+    if (reason != arAllFramesReady) return nullptr;
+
+    bool requested = *frameData != nullptr;
+    const VSFrame* a = vsapi->getFrameFilter(i, d->node, fc);
+    bool interp = requested;
+    if (interp)
+    {
+        int err = 0;
+        if (vsapi->mapGetInt(vsapi->getFramePropertiesRO(a), "_SceneChangeNext", 0, &err) && !err) interp = false;
+    }
+
+    VSFrame* dst;
+    if (!interp) dst = vsapi->copyFrame(a, core);
+    else
+    {
+        const VSFrame* b = vsapi->getFrameFilter(i + 1, d->node, fc);
+        dst = vsapi->newVideoFrame(&d->vi.format, d->w, d->h, a, core);
+        auto err = d->Run(a, b, float(rem) / float(d->num), dst, vsapi);
+        vsapi->freeFrame(b);
+        if (!err.empty())
+        {
+            vsapi->freeFrame(a);
+            vsapi->freeFrame(dst);
+            vsapi->setFilterError(("lotus.RIFE: " + err).c_str(), fc);
+            return nullptr;
+        }
+    }
+    vsapi->freeFrame(a);
+    if (d->vi.fpsNum > 0)
+    {
+        VSMap* p = vsapi->getFramePropertiesRW(dst);
+        vsapi->mapSetInt(p, "_DurationNum", d->vi.fpsDen, maReplace);
+        vsapi->mapSetInt(p, "_DurationDen", d->vi.fpsNum, maReplace);
+    }
+    return dst;
+}
+
+void VS_CC Free(void* instance, VSCore*, const VSAPI* vsapi)
+{
+    auto* d = static_cast<Interp*>(instance);
+    vsapi->freeNode(d->node);
+    delete d;
+}
+
+// Compila o engine a partir do ONNX (minutos, so na primeira vez por resolucao/GPU).
+std::string BuildEngine(const TrtDlls& dlls, Logger& log, const std::string& onnx, int w, int h, bool lean, std::string& plan)
+{
+    auto createBuilder = reinterpret_cast<CreateFn>(dlls.Proc(L"nvinfer_10.dll", "createInferBuilder_INTERNAL"));
+    auto createParser = reinterpret_cast<ParserFn>(dlls.Proc(L"nvonnxparser_10.dll", "createNvOnnxParser_INTERNAL"));
+    if (!createBuilder || !createParser) return "nvinfer_10.dll / nvonnxparser_10.dll nao encontrados";
+
+    std::unique_ptr<IBuilder> builder(static_cast<IBuilder*>(createBuilder(&log, NV_TENSORRT_VERSION)));
+    if (!builder) return "createInferBuilder falhou";
+    std::unique_ptr<INetworkDefinition> net(builder->createNetworkV2(0));
+    std::unique_ptr<nvonnxparser::IParser> parser(static_cast<nvonnxparser::IParser*>(createParser(net.get(), &log, NV_ONNX_PARSER_VERSION)));
+    if (!parser->parse(onnx.data(), onnx.size())) return "ONNX invalido";
+    if (net->getNbInputs() != 1 || net->getNbOutputs() != 1) return "ONNX precisa de 1 entrada e 1 saida";
+
+    ITensor* in = net->getInput(0);
+    in->setType(DataType::kHALF);
+    net->getOutput(0)->setType(DataType::kHALF);
+    Dims d = in->getDimensions();
+    if (d.nbDims != 4 || (d.d[1] != 11 && d.d[1] != -1)) return "ONNX nao e um RIFE v1 (11 canais)";
+
+    std::unique_ptr<IBuilderConfig> cfg(builder->createBuilderConfig());
+#pragma warning(suppress : 4996)
+    cfg->setFlag(BuilderFlag::kFP16);
+    if (lean)
+    {
+        cfg->setFlag(BuilderFlag::kVERSION_COMPATIBLE);
+        cfg->setFlag(BuilderFlag::kEXCLUDE_LEAN_RUNTIME);
+    }
+    if (d.d[0] < 0 || d.d[2] < 0 || d.d[3] < 0)
+    {
+        auto* prof = builder->createOptimizationProfile();
+        Dims4 shape{1, 11, h, w};
+        for (auto sel : {OptProfileSelector::kMIN, OptProfileSelector::kOPT, OptProfileSelector::kMAX})
+            prof->setDimensions(in->getName(), sel, shape);
+        cfg->addOptimizationProfile(prof);
+    }
+    std::unique_ptr<IHostMemory> mem(builder->buildSerializedNetwork(*net, *cfg));
+    if (!mem) return "falha ao compilar o engine TensorRT";
+    plan.assign(static_cast<const char*>(mem->data()), mem->size());
+    return {};
+}
+
+std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& engineDir, const TrtDlls& dlls, int streams, bool lean)
+{
+    auto onnx = ReadFile(Wide(onnxPath));
+    if (onnx.empty()) return "nao consegui ler " + onnxPath;
+
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess) return "nenhuma GPU NVIDIA com CUDA";
+
+    // chave do cache: modelo + resolucao + modo + versao do TensorRT + GPU
+    auto meta = std::to_string(d.w) + "x" + std::to_string(d.h) + (lean ? "|lean" : "|full") + "|" +
+                std::to_string(NV_TENSORRT_VERSION) + "|" + prop.name + "|" + std::to_string(prop.major) + "." + std::to_string(prop.minor);
+    auto key = Fnv1a(meta.data(), meta.size(), Fnv1a(onnx.data(), onnx.size()));
+    wchar_t name[40];
+    swprintf_s(name, L"\\rife_%016llx.plan", (unsigned long long)key);
+    CreateDirectoryW(engineDir.c_str(), nullptr);
+    auto cache = engineDir + name;
+
+    auto plan = ReadFile(cache);
+    if (plan.empty())
+    {
+        auto err = BuildEngine(dlls, d.log, onnx, d.w, d.h, lean, plan);
+        if (!err.empty()) return err;
+        WriteFileAtomic(cache, plan.data(), plan.size());
+    }
+
+    auto createRuntime = reinterpret_cast<CreateFn>(dlls.Proc(lean ? L"nvinfer_lean_10.dll" : L"nvinfer_10.dll", "createInferRuntime_INTERNAL"));
+    if (!createRuntime) return "runtime TensorRT nao encontrado";
+    d.runtime = static_cast<IRuntime*>(createRuntime(&d.log, NV_TENSORRT_VERSION));
+    if (!d.runtime) return "createInferRuntime falhou";
+    d.engine = d.runtime->deserializeCudaEngine(plan.data(), plan.size());
+    if (!d.engine)
+    {
+        DeleteFileW(cache.c_str());  // engine de outra versao/driver: recompila na proxima
+        return "engine em cache invalido (apagado; tente de novo)";
+    }
+
+    const char* inName = d.engine->getIOTensorName(0);
+    const char* outName = d.engine->getIOTensorName(1);
+    if (d.engine->getTensorIOMode(inName) != TensorIOMode::kINPUT) std::swap(inName, outName);
+
+    // grade e multiplicadores sao constantes: sobem uma vez por slot
+    size_t px = (size_t)d.w * d.h, plane = d.Plane();
+    std::vector<uint16_t> grid(4 * px);
+    for (int y = 0; y < d.h; y++)
+        for (int x = 0; x < d.w; x++)
+        {
+            size_t i = (size_t)y * d.w + x;
+            grid[i] = ToHalf(2.0f * x / (d.w - 1) - 1);
+            grid[px + i] = ToHalf(2.0f * y / (d.h - 1) - 1);
+            grid[2 * px + i] = ToHalf(2.0f / (d.w - 1));
+            grid[3 * px + i] = ToHalf(2.0f / (d.h - 1));
+        }
+
+    d.slots.resize(streams);
+    for (int i = 0; i < streams; i++)
+    {
+        Slot& s = d.slots[i];
+        s.ctx = d.engine->createExecutionContext();
+        if (!s.ctx) return "createExecutionContext falhou (VRAM?)";
+        if (cudaStreamCreateWithFlags(&s.stream, cudaStreamNonBlocking) != cudaSuccess ||
+            cudaMalloc((void**)&s.in, 11 * plane) != cudaSuccess || cudaMalloc((void**)&s.out, 3 * plane) != cudaSuccess)
+            return "sem VRAM para os buffers";
+        cudaMemcpy(s.in + 7 * plane, grid.data(), 4 * plane, cudaMemcpyHostToDevice);
+        s.ctx->setInputShape(inName, Dims4{1, 11, d.h, d.w});
+        s.ctx->setTensorAddress(inName, s.in);
+        s.ctx->setTensorAddress(outName, s.out);
+        d.idle.push_back(i);
+    }
+    return {};
+}
+
+void VS_CC Create(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI* vsapi)
+{
+    auto d = std::make_unique<Interp>();
+    d->log.vsapi = vsapi;
+    d->log.core = core;
+    int err = 0;
+    d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
+    auto fail = [&](const std::string& msg) {
+        vsapi->mapSetError(out, ("lotus.RIFE: " + msg).c_str());
+        vsapi->freeNode(d->node);
+        d->node = nullptr;
+    };
+
+    const VSVideoInfo* vi = vsapi->getVideoInfo(d->node);
+    if (vi->format.colorFamily != cfRGB || vi->format.sampleType != stFloat || vi->format.bitsPerSample != 16)
+        return fail("o clip precisa ser RGBH");
+    if (vi->width % 32 || vi->height % 32) return fail("largura/altura precisam ser multiplas de 32 (faca o pad antes)");
+    d->w = vi->width;
+    d->h = vi->height;
+    d->srcFrames = vi->numFrames;
+
+    d->num = vsapi->mapGetInt(in, "multi_num", 0, nullptr);
+    d->den = vsapi->mapGetInt(in, "multi_den", 0, &err);
+    if (err) d->den = 1;
+    if (d->den < 1 || d->num <= d->den) return fail("multi_num/multi_den precisa ser > 1");
+    auto g = std::gcd(d->num, d->den);
+    d->num /= g;
+    d->den /= g;
+
+    int streams = vsapi->mapGetIntSaturated(in, "streams", 0, &err);
+    if (err) streams = 2;
+    streams = std::clamp(streams, 1, 8);
+    int lean = vsapi->mapGetIntSaturated(in, "lean", 0, &err);
+    if (err) lean = 1;
+
+    std::wstring engineDir;
+    if (auto p = vsapi->mapGetData(in, "engine_dir", 0, &err); !err) engineDir = Wide(p);
+    else
+    {
+        wchar_t buf[MAX_PATH];
+        GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+        engineDir = std::wstring(buf) + L"\\Lotus";
+        CreateDirectoryW(engineDir.c_str(), nullptr);
+        engineDir += L"\\engines";
+    }
+
+    TrtDlls dlls;
+    if (auto p = vsapi->mapGetData(in, "trt_dir", 0, &err); !err) dlls.dir = Wide(p);
+    else
+    {
+        wchar_t buf[MAX_PATH]{};
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&Create, &self);
+        GetModuleFileNameW(self, buf, MAX_PATH);
+        dlls.dir = buf;
+        dlls.dir.resize(dlls.dir.find_last_of(L'\\'));
+    }
+
+    // o nvinfer carrega os nvinfer_builder_resource_*.dll pelo nome: a pasta precisa estar no PATH
+    {
+        wchar_t path[32767];
+        DWORD n = GetEnvironmentVariableW(L"PATH", path, 32767);
+        std::wstring cur(path, n);
+        if (cur.find(dlls.dir) == std::wstring::npos) SetEnvironmentVariableW(L"PATH", (dlls.dir + L";" + cur).c_str());
+    }
+
+    if (auto name = vsapi->mapGetData(in, "ab_flag", 0, &err); !err)
+    {
+        d->abMap = OpenFileMappingW(FILE_MAP_READ, FALSE, Wide(name).c_str());
+        if (d->abMap) d->ab = static_cast<const volatile uint8_t*>(MapViewOfFile(d->abMap, FILE_MAP_READ, 0, 0, 1));
+    }
+
+    if (auto e = Init(*d, vsapi->mapGetData(in, "onnx", 0, nullptr), engineDir, dlls, streams, lean != 0); !e.empty())
+        return fail(e);
+
+    d->vi = *vi;
+    d->vi.numFrames = (int)std::min<int64_t>((int64_t)vi->numFrames * d->num / d->den, INT32_MAX);
+    if (vi->fpsNum > 0 && vi->fpsDen > 0)
+    {
+        int64_t fn = vi->fpsNum * d->num, fd = vi->fpsDen * d->den, k = std::gcd(fn, fd);
+        d->vi.fpsNum = fn / k;
+        d->vi.fpsDen = fd / k;
+    }
+
+    VSFilterDependency dep{d->node, rpGeneral};
+    vsapi->createVideoFilter(out, "RIFE", &d->vi, GetFrame, Free, fmParallel, &dep, 1, d.get(), core);
+    d.release();
+}
+
+}  // namespace
+
+VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* vspapi)
+{
+    vspapi->configPlugin("com.lotus.interp", "lotus", "Lotus RIFE (TensorRT)", VS_MAKE_VERSION(1, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
+    vspapi->registerFunction("RIFE",
+                             "clip:vnode;onnx:data;multi_num:int;multi_den:int:opt;streams:int:opt;"
+                             "engine_dir:data:opt;trt_dir:data:opt;ab_flag:data:opt;lean:int:opt;",
+                             "clip:vnode;", Create, nullptr, plugin);
+}
