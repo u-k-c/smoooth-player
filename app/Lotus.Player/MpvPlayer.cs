@@ -50,6 +50,10 @@ public sealed unsafe class MpvPlayer : IDisposable
         }
         Opt("hwdec", s.HwDec);               // zero-copy d3d11va quando nao ha filtro de CPU
         Opt("video-sync", "display-resample");
+        // sem RIFE (4K, AMD/Intel, video ja fluido): oversample tira o tranco de 24 fps em 60/144 Hz
+        // sem inventar quadro; o MainWindow desliga quando o RIFE assume
+        Opt("interpolation", "yes");
+        Opt("tscale", "oversample");
         Opt("keep-open", "yes");             // no fim, fica no ultimo quadro em vez de fechar
         Opt("idle", "yes");
         Opt("force-window", "yes");

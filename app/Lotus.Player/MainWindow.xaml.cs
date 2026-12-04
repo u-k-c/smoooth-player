@@ -166,6 +166,7 @@ public partial class MainWindow : Window
         if (plan is not { On: true })
         {
             _mpv.SetString("hwdec", _settings.HwDec);  // sem filtro: decodificacao zero-copy
+            _mpv.SetString("interpolation", "yes");
             if (userToggled) Toast(plan is null ? "Interpolação desligada" : $"Sem interpolação: {plan.Reason}");
             _bar.SetInterp(_settings.InterpolationEnabled, false, null);
             return;
@@ -173,6 +174,7 @@ public partial class MainWindow : Window
 
         // o filtro VapourSynth precisa dos quadros na memoria: decodifica na GPU e copia de volta
         _mpv.SetString("hwdec", "auto-copy-safe");
+        _mpv.SetString("interpolation", "no");   // a saida do RIFE ja tem cadencia limpa
         _interp.AbOn = true;
         _mpv.Command("vf", "add", _interp.Filter(plan));
         _plan = plan;
@@ -202,6 +204,7 @@ public partial class MainWindow : Window
             Toast("A interpolação não iniciou. Detalhes no log.");
             _mpv.Command("vf", "remove", Interpolation.FilterLabel);
             _mpv.SetString("hwdec", _settings.HwDec);
+            _mpv.SetString("interpolation", "yes");
             _plan = null;
             _bar.SetInterp(_settings.InterpolationEnabled, false, null);
         }
