@@ -1,0 +1,52 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Lotus.Player;
+
+/// <summary>Config do usuario em %LOCALAPPDATA%\Lotus\settings.json.</summary>
+public sealed class Settings
+{
+    public double Volume { get; set; } = 100;
+    public bool Muted { get; set; }
+    public double WindowLeft { get; set; } = double.NaN;
+    public double WindowTop { get; set; } = double.NaN;
+    public double WindowWidth { get; set; } = 1280;
+    public double WindowHeight { get; set; } = 760;
+    public bool WindowMaximized { get; set; }
+    public string? LastFolder { get; set; }
+    /// <summary>Opcao "hwdec" do mpv. auto-safe = decodificacao na GPU quando seguro.</summary>
+    public string HwDec { get; set; } = "auto-safe";
+    public string SubtitleLanguages { get; set; } = "pt-BR,pt,por,en,eng";
+    public string AudioLanguages { get; set; } = "pt-BR,pt,por,ja,jpn,en,eng";
+
+    public static string Dir { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lotus");
+    private static string FilePath => Path.Combine(Dir, "settings.json");
+
+    public static Settings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                return JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings) ?? new();
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            Interop.LotusCore.Log(Interop.LotusCore.Level.Warn, $"settings.json ignorado: {e.Message}");
+        }
+        return new();
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Dir);
+        var tmp = FilePath + ".tmp";  // grava e troca: nunca deixa o arquivo pela metade
+        File.WriteAllText(tmp, JsonSerializer.Serialize(this, SettingsJson.Default.Settings));
+        File.Move(tmp, FilePath, overwrite: true);
+    }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals)]
+[JsonSerializable(typeof(Settings))]
+internal sealed partial class SettingsJson : JsonSerializerContext;

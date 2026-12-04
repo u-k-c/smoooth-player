@@ -1,0 +1,353 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using Lotus.Player.Interop;
+using Microsoft.Win32;
+
+namespace Lotus.Player;
+
+public partial class MainWindow : Window
+{
+    private static readonly HashSet<string> SubExts = new(StringComparer.OrdinalIgnoreCase)
+        { ".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup", ".idx" };
+
+    private readonly Settings _settings = Settings.Load();
+    private readonly StartupArgs _args;
+    private readonly ControlsOverlay _bar = new();
+    private readonly DispatcherTimer _tick;
+    private MpvPlayer? _mpv;
+
+    private bool _paused = true, _idle = true, _fullscreen;
+    private Native.POINT _lastCursor;
+    private DateTime _lastMove = DateTime.UtcNow;
+    private DateTime _lastPreviewSeek;
+    private WindowState _restoreState;
+    private DateTime? _autotestStart;
+    private double _startupMs;
+
+    public MainWindow(StartupArgs args)
+    {
+        _args = args;
+        InitializeComponent();
+        RestoreBounds_();
+
+        _tick = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Background, (_, _) => Tick(), Dispatcher);
+
+        SourceInitialized += (_, _) => Native.DarkTitleBar(new WindowInteropHelper(this).Handle);
+        Video.HandleCreated += StartMpv;
+        Loaded += (_, _) =>
+        {
+            Video.Visibility = Visibility.Visible;  // cria a janela do video; volta a esconder se ficar ocioso
+            _bar.Owner = this;
+            WireBar();
+        };
+        Closing += (_, _) => SaveState();
+        Closed += (_, _) => { _tick.Stop(); _mpv?.Dispose(); };
+        LocationChanged += (_, _) => PlaceBar();
+        SizeChanged += (_, _) => PlaceBar();
+        StateChanged += (_, _) => PlaceBar();
+        Activated += (_, _) => PlaceBar();
+        Drop += OnDrop;
+        _bar.Drop += OnDrop;
+        PreviewKeyDown += OnKey;
+    }
+
+    // ------------------------------------------------------------------ mpv
+    private void StartMpv()
+    {
+        _mpv = new MpvPlayer(Video.Handle, _settings, Dispatcher);
+        _mpv.PropertyChanged += OnProperty;
+        _mpv.ClientMessage += OnClientMessage;
+        _mpv.FileLoaded += () =>
+        {
+            _bar.SetDuration(_mpv.GetDouble("duration"));
+            if (_args.AutotestSeconds > 0 && _autotestStart is null)
+            {
+                _autotestStart = DateTime.UtcNow;
+                _startupMs = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds;
+            }
+        };
+        _mpv.EndFile += reason => { if (reason == 4) Toast("Não foi possível abrir o arquivo"); };
+        _tick.Start();
+        LotusCore.Log(LotusCore.Level.Info, $"mpv pronto; hwdec={_settings.HwDec}");
+        if (_args.Files.Length > 0) LoadFiles(_args.Files);
+        else ShowIdle(true);
+    }
+
+    private void OnProperty(string name, object? value)
+    {
+        switch (name)
+        {
+            case "pause": _paused = value is true; _bar.SetPaused(_paused); if (_paused) ShowBar(); break;
+            case "duration": _bar.SetDuration(value is double d ? d : 0); break;
+            case "volume": if (value is double v) { _bar.SetVolume(v); _settings.Volume = v; } break;
+            case "mute":
+                _settings.Muted = value is true;
+                _bar.SetMuted(_settings.Muted);
+                LotusCore.Log(LotusCore.Level.Info, $"mute={_settings.Muted}");
+                break;
+            case "idle-active": ShowIdle(value is true); break;
+            case "media-title":
+                var t = value as string;
+                Title = string.IsNullOrEmpty(t) ? "Lotus" : $"{t} — Lotus";
+                _bar.SetTitle(t);
+                break;
+        }
+    }
+
+    private void OnClientMessage(string[] a)
+    {
+        if (a.Length < 2 || a[0] != "lotus") return;
+        switch (a[1])
+        {
+            case "fullscreen": SetFullscreen(!_fullscreen); break;
+            case "exit-fullscreen": SetFullscreen(false); break;
+            case "open": OpenDialog(); break;
+            case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
+        }
+    }
+
+    private void Tick()
+    {
+        if (_mpv is null) return;
+        if (!_idle) _bar.SetPosition(_mpv.GetDouble("time-pos"));
+
+        // barra aparece com o mouse e some 2,5 s depois (se estiver tocando)
+        Native.GetCursorPos(out var c);
+        if (c.X != _lastCursor.X || c.Y != _lastCursor.Y)
+        {
+            _lastCursor = c;
+            if (IsActive || _bar.IsMouseOver) ShowBar();
+        }
+        bool hide = !_paused && !_idle && !_bar.IsInteracting && (DateTime.UtcNow - _lastMove).TotalSeconds > 2.5;
+        _bar.Reveal(!hide && !_idle);
+
+        if (_autotestStart is { } t0)
+        {
+            var el = (DateTime.UtcNow - t0).TotalSeconds;
+            if ((int)(el * 10) % 30 == 0)
+                LotusCore.Log(LotusCore.Level.Debug, $"autotest t={el:F1} avsync={_mpv.GetDouble("avsync"):F3} " +
+                    $"delayed={_mpv.GetLong("vo-delayed-frame-count")} dfps={_mpv.GetDouble("display-fps"):F1} " +
+                    $"speed={_mpv.GetDouble("audio-speed-correction"):F4} ws={Environment.WorkingSet / 1048576}MB");
+            if (el >= _args.AutotestSeconds) FinishAutotest();
+        }
+    }
+
+    private void ShowBar() => _lastMove = DateTime.UtcNow;
+
+    private void ShowIdle(bool idle)
+    {
+        _idle = idle;
+        EmptyState.Visibility = idle ? Visibility.Visible : Visibility.Collapsed;
+        Video.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
+        if (idle) { _bar.Hide(); Title = "Lotus"; }
+        else { PlaceBar(); ShowBar(); }
+    }
+
+    // ------------------------------------------------------------------ arquivos
+    private void LoadFiles(IEnumerable<string> paths)
+    {
+        if (_mpv is null) return;
+        bool first = true;
+        foreach (var p in paths)
+        {
+            if (SubExts.Contains(Path.GetExtension(p)))
+            {
+                _mpv.AddSubtitle(p);
+                Toast("Legenda carregada");
+                continue;
+            }
+            _mpv.Load(p, append: !first);
+            if (first) _settings.LastFolder = Path.GetDirectoryName(p);
+            first = false;
+        }
+        if (!first) _mpv.SetString("pause", "no");
+    }
+
+    private void OpenDialog()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Abrir vídeo",
+            Multiselect = true,
+            InitialDirectory = _settings.LastFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+            Filter = "Vídeos|*.mkv;*.mp4;*.m4v;*.webm;*.avi;*.mov;*.wmv;*.ts;*.m2ts;*.mts;*.flv;*.mpg;*.mpeg;*.3gp;*.ogv|" +
+                     "Legendas|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup|Todos os arquivos|*.*",
+        };
+        if (dlg.ShowDialog(this) == true) LoadFiles(dlg.FileNames);
+    }
+
+    private void EmptyState_Click(object sender, MouseButtonEventArgs e) => OpenDialog();
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            LoadFiles(files);
+            Activate();
+        }
+    }
+
+    // ------------------------------------------------------------------ controles
+    private void WireBar()
+    {
+        _bar.PlayPause += () => _mpv?.Command("cycle", "pause");
+        _bar.Back += () => _mpv?.Command("seek", "-10");
+        _bar.Forward += () => _mpv?.Command("seek", "30");
+        _bar.ToggleMute += () => _mpv?.Command("cycle", "mute");
+        _bar.ToggleFullscreen += () => SetFullscreen(!_fullscreen);
+        _bar.CycleSub += () => _mpv?.Command("cycle", "sub");
+        _bar.CycleAudio += () => _mpv?.Command("cycle", "audio");
+        _bar.Open += OpenDialog;
+        _bar.SeekTo += s => _mpv?.Command("seek", s.ToString(CultureInfo.InvariantCulture), "absolute");
+        _bar.SeekPreview += s =>
+        {
+            if ((DateTime.UtcNow - _lastPreviewSeek).TotalMilliseconds < 80) return;  // no maximo ~12 buscas/s
+            _lastPreviewSeek = DateTime.UtcNow;
+            _mpv?.Command("seek", s.ToString(CultureInfo.InvariantCulture), "absolute+keyframes");
+        };
+        _bar.VolumeTo += v => _mpv?.SetDouble("volume", Math.Round(v));
+    }
+
+    private void PlaceBar()
+    {
+        if (_idle || !IsLoaded || WindowState == WindowState.Minimized) { if (_bar.IsVisible) _bar.Hide(); return; }
+        // area do video em coordenadas de tela (DIPs)
+        var topLeft = Video.PointToScreen(new Point(0, 0));
+        var src = PresentationSource.FromVisual(this);
+        if (src?.CompositionTarget is null) return;
+        var m = src.CompositionTarget.TransformFromDevice;
+        var p = m.Transform(topLeft);
+        var w = Video.ActualWidth;
+        var h = Math.Min(130, Video.ActualHeight);
+        _bar.Left = p.X;
+        _bar.Top = p.Y + Video.ActualHeight - h;
+        _bar.Width = w;
+        _bar.Height = h;
+        if (!_bar.IsVisible) _bar.Show();
+    }
+
+    private void SetFullscreen(bool on)
+    {
+        if (on == _fullscreen) return;
+        _fullscreen = on;
+        if (on)
+        {
+            _restoreState = WindowState;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;  // forca cobrir a barra de tarefas
+            WindowState = WindowState.Maximized;
+        }
+        else
+        {
+            WindowStyle = WindowStyle.SingleBorderWindow;
+            ResizeMode = ResizeMode.CanResize;
+            WindowState = _restoreState;
+        }
+        _bar.SetFullscreen(on);
+        PlaceBar();
+    }
+
+    private void OnKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F11) { SetFullscreen(!_fullscreen); e.Handled = true; return; }
+        // teclas com o foco no WPF vao para a mesma tabela de atalhos do mpv
+        var name = MpvKeyName(e.Key == Key.System ? e.SystemKey : e.Key);
+        if (name is null || _mpv is null) return;
+        var mods = Keyboard.Modifiers;
+        if (mods.HasFlag(ModifierKeys.Control)) name = "Ctrl+" + name;
+        if (mods.HasFlag(ModifierKeys.Shift)) name = name.Length == 1 && char.IsLetter(name[0]) ? name.ToUpperInvariant() : "Shift+" + name;
+        _mpv.Keypress(name);
+        ShowBar();
+        e.Handled = true;
+    }
+
+    private static string? MpvKeyName(Key k) => k switch
+    {
+        Key.Space => "SPACE", Key.Left => "LEFT", Key.Right => "RIGHT", Key.Up => "UP", Key.Down => "DOWN",
+        Key.Enter => "ENTER", Key.Escape => "ESC", Key.Home => "HOME", Key.PageUp => "PGUP", Key.PageDown => "PGDWN",
+        Key.Back => "BS", Key.OemPeriod => ".", Key.OemComma => ",", Key.OemOpenBrackets => "[", Key.Oem6 => "]",
+        Key.F12 => "F12",
+        >= Key.A and <= Key.Z => ((char)('a' + (k - Key.A))).ToString(),
+        _ => null,
+    };
+
+    private void Toast(string text) => _mpv?.ShowText(text, 1500);
+
+    // ------------------------------------------------------------------ estado
+    private void RestoreBounds_()
+    {
+        var s = _settings;
+        Width = s.WindowWidth;
+        Height = s.WindowHeight;
+        if (double.IsFinite(s.WindowLeft) && double.IsFinite(s.WindowTop)
+            && s.WindowLeft < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 100
+            && s.WindowTop < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 100)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = s.WindowLeft;
+            Top = s.WindowTop;
+        }
+        else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        if (s.WindowMaximized) WindowState = WindowState.Maximized;
+    }
+
+    private void SaveState()
+    {
+        if (_fullscreen) SetFullscreen(false);
+        var b = RestoreBounds;
+        if (!b.IsEmpty)
+        {
+            _settings.WindowLeft = b.Left; _settings.WindowTop = b.Top;
+            _settings.WindowWidth = b.Width; _settings.WindowHeight = b.Height;
+        }
+        _settings.WindowMaximized = WindowState == WindowState.Maximized;
+        try { _settings.Save(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            LotusCore.Log(LotusCore.Level.Warn, $"nao salvou settings.json: {e.Message}");
+        }
+    }
+
+    /// <summary>--autotest N: toca N segundos, grava as estatisticas de reproducao e fecha.</summary>
+    private void FinishAutotest()
+    {
+        _autotestStart = null;
+        var m = _mpv!;
+        var stats = new Dictionary<string, object?>
+        {
+            ["file"] = m.GetString("path"),
+            ["seconds"] = _args.AutotestSeconds,
+            ["time_pos"] = m.GetDouble("time-pos"),
+            ["frame_drop_count"] = m.GetLong("frame-drop-count"),
+            ["decoder_frame_drop_count"] = m.GetLong("decoder-frame-drop-count"),
+            ["vo_delayed_frame_count"] = m.GetLong("vo-delayed-frame-count"),
+            ["mistimed_frame_count"] = m.GetLong("mistimed-frame-count"),
+            ["avsync"] = m.GetDouble("avsync"),
+            ["total_avsync_change"] = m.GetDouble("total-avsync-change"),
+            ["estimated_vf_fps"] = m.GetDouble("estimated-vf-fps"),
+            ["display_fps"] = m.GetDouble("display-fps"),
+            ["hwdec_current"] = m.GetString("hwdec-current"),
+            ["working_set_mb"] = Environment.WorkingSet / 1048576,
+            ["private_mb"] = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / 1048576,
+            ["startup_to_file_loaded_ms"] = Math.Round(_startupMs),
+        };
+        var json = JsonSerializer.Serialize(stats, AutotestJson.Default.DictionaryStringObject);
+        LotusCore.Log(LotusCore.Level.Info, "autotest " + json);
+        File.WriteAllText(Path.Combine(Settings.Dir, "autotest.json"), json);
+        Close();
+    }
+}
+
+[System.Text.Json.Serialization.JsonSerializable(typeof(Dictionary<string, object?>))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(double))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(long))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(string))]
+[System.Text.Json.Serialization.JsonSourceGenerationOptions(NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals)]
+internal sealed partial class AutotestJson : System.Text.Json.Serialization.JsonSerializerContext;
