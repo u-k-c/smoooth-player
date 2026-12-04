@@ -491,6 +491,8 @@ public partial class MainWindow : Window
             ["estimated_vf_fps"] = m.GetDouble("estimated-vf-fps"),
             ["display_fps"] = m.GetDouble("display-fps"),
             ["hwdec_current"] = m.GetString("hwdec-current"),
+            // cor na saida do filtro: um HDR10 tem que sair pq/bt.2020, nao virar SDR
+            ["vf_out"] = $"{m.GetString("video-out-params/pixelformat")} {m.GetString("video-out-params/primaries")} {m.GetString("video-out-params/gamma")}",
             ["working_set_mb"] = Environment.WorkingSet / 1048576,
             ["private_mb"] = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / 1048576,
             ["startup_to_file_loaded_ms"] = Math.Round(_startupMs),
