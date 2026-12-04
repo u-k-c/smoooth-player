@@ -80,7 +80,7 @@
     <RadioButton x:Name="BalancedCard" Style="{StaticResource Card}" GroupName="preset">
       <StackPanel>
         <TextBlock Text="Equilibrado" FontWeight="SemiBold"/>
-        <TextBlock Text="RIFE 4.6 no maior fps que encaixa no seu monitor. Recomendado."
+        <TextBlock Text="RIFE 4.25 lite no maior fps que encaixa no seu monitor. Recomendado."
                    TextWrapping="Wrap" Foreground="{StaticResource FgDim}" Margin="0,2,0,0"/>
       </StackPanel>
     </RadioButton>
@@ -94,6 +94,12 @@
 
     <TextBlock Text="FPS ALVO" Style="{StaticResource Section}"/>
     <WrapPanel x:Name="FpsChips"/>
+
+    <TextBlock Text="PLAYER PADRÃO" Style="{StaticResource Section}"/>
+    <DockPanel>
+      <ToggleButton x:Name="DefaultChip" DockPanel.Dock="Right" Style="{StaticResource Chip}" Margin="8,0,0,0" Content="Definir como padrão"/>
+      <TextBlock x:Name="DefaultText" TextWrapping="Wrap" Foreground="{StaticResource FgDim}" VerticalAlignment="Center"/>
+    </DockPanel>
 
     <TextBlock Text="DESEMPENHO" Style="{StaticResource Section}"/>
     <TextBlock x:Name="StatusText" TextWrapping="Wrap" Foreground="{StaticResource FgDim}" LineHeight="20"/>
