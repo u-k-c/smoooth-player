@@ -59,10 +59,11 @@ foreach ($dll in $dlls) {
     Copy-Item "$TrtSource\$dll" $trt -Force
 }
 
-# 4) Modelos RIFE usados pelo Planner (4.6, 4.6 com scale 0.5 para 4K, 4.25 do preset Qualidade)
+# 4) Modelos RIFE usados pelo Planner (4.25 lite padrao, 4.25 do preset Qualidade).
+#    O 4.6 saiu: gera quadros corrompidos no TensorRT 10.16 (ver Interpolation.DefaultModel).
 $m = Join-Path $Out "models\rife"
 New-Item -ItemType Directory -Force $m | Out-Null
-foreach ($f in "rife_v4.6.onnx", "rife_v4.6.onnx_scale0.5.onnx", "rife_v4.25.onnx") { Copy-Item "$Models\$f" $m -Force }
+foreach ($f in "rife_v4.25_lite.onnx", "rife_v4.25.onnx") { Copy-Item "$Models\$f" $m -Force }
 
 $mb = [int]((Get-ChildItem $Out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
 Write-Host "runtime pronto em $Out ($mb MB)"

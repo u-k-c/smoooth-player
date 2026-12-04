@@ -235,12 +235,9 @@ public partial class MainWindow : Window
         var hz = _mpv?.GetDouble("display-fps") ?? double.NaN;
         var vrr = HwProbe.Vrr(new System.Windows.Interop.WindowInteropHelper(this).Handle);
         if (double.IsFinite(hz)) lines.Add($"Monitor: {hz:0} Hz" + (vrr is { } v ? (v ? " · G-SYNC ligado" : " · sem G-SYNC") : ""));
-        var m1 = Benchmarker.Measured(1.0);
-        var m2 = Benchmarker.Measured(0.5);
-        lines.Add(m1 is null
+        lines.Add(Benchmarker.Measured() is not { } m1
             ? "Capacidade ainda não medida: o app mede sozinho com o player parado e a GPU livre."
-            : $"Capacidade medida: 1080p {m1.Value.SynthFps * m1.Value.Pixels / (1920 * 1080):0} quadros/s" +
-              (m2 is { } c ? $" · 4K {c.SynthFps * c.Pixels / (3840 * 2160):0} quadros/s" : ""));
+            : $"Capacidade medida (RIFE {Interpolation.DefaultModel}): 1080p {m1.SynthFps * m1.Pixels / (1920 * 1080):0} quadros/s");
         if (_plan is not null)
             lines.Add($"Agora: RIFE {_plan.Model}, {_plan.Reason}" + (_gov.Paused ? " (pausado: GPU ocupada)" : ""));
         return string.Join("\n", lines);

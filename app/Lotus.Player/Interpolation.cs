@@ -94,21 +94,28 @@ public sealed class Interpolation
             }
         }
         if (!File.Exists(Path.Combine(trtDir, "nvinfer_lean_10.dll"))) return "runtime TensorRT não instalado";
-        if (!File.Exists(Path.Combine(modelsDir, "rife_v4.6.onnx"))) return "modelos RIFE não instalados";
+        if (!File.Exists(Path.Combine(modelsDir, $"rife_v{DefaultModel}.onnx"))) return "modelos RIFE não instalados";
         Environment.SetEnvironmentVariable("VSSCRIPT_PATH", vsscript);
         Environment.SetEnvironmentVariable("PATH", string.Join(';', paths) + ";" + Environment.GetEnvironmentVariable("PATH"));
         return null;
     }
 
     /// <summary>
-    /// Capacidade de sintese (quadros gerados/s) do RIFE 4.6: a medida pelo Benchmarker nesta maquina, ou a da
-    /// RTX 5060 Ti (1080p scale 1.0 ~65/s; 4K scale 0.5 ~26/s). Escala pelo numero de pixels.
+    /// Modelo padrao. Os RIFE 4.4 a 4.6 (o padrao antigo, unico com scale 0.5) saem corrompidos no TensorRT
+    /// 10.16 numa RTX 5060 Ti (listras no quadro gerado, igual no vs-mlrt e em fp32; medido 2026-12-04).
+    /// Do 4.7 em diante saem certos; o 4.25 lite e o mais rapido deles (67 quadros/s em 1080p).
     /// </summary>
-    public static double SynthCapacity(double scale, int width, int height)
+    public const string DefaultModel = "4.25_lite";
+
+    /// <summary>
+    /// Capacidade de sintese (quadros gerados/s) do modelo padrao: a medida pelo Benchmarker nesta maquina, ou
+    /// a da RTX 5060 Ti (1080p ~65/s). Escala pelo numero de pixels.
+    /// </summary>
+    public static double SynthCapacity(int width, int height)
     {
         double px = Math.Max(1, (double)width * height);
-        if (Benchmarker.Measured(scale) is { } m) return m.SynthFps * m.Pixels / px;
-        return scale >= 1 ? 65 * (1920.0 * 1080 / px) : 26.5 * (3840.0 * 2160 / px);
+        if (Benchmarker.Measured() is { } m) return m.SynthFps * m.Pixels / px;
+        return 65 * (1920.0 * 1080 / px);
     }
 
     /// <summary>Quadros que o RIFE precisa gerar por segundo (os que coincidem com originais saem de graca).</summary>
@@ -130,7 +137,7 @@ public sealed class Interpolation
     // ponytail: folga baixa porque o bench mede sem player; o Governor corrige em tempo real
     public const double Headroom = 1.1;
 
-    // RIFE 4.25/4.26 rende ~65% do 4.6 (fase 0: 55,9 contra 86,5 fps em 1080p 24->60)
+    // RIFE 4.25 rende ~68% do 4.25 lite (46 contra 67 quadros/s em 1080p, 2026-12-04)
     // ponytail: fator fixo; o Benchmarker pode medir o 4.25 quando o preset Qualidade for o mais usado
     public const double HeavyModelCost = 0.65;
 
@@ -144,14 +151,13 @@ public sealed class Interpolation
         if (!double.IsFinite(srcFps) || srcFps <= 0) srcFps = 23.976;
         if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
         if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
-        // ponytail: 4K pelo filtro do mpv toca a ~87% da velocidade (copia CPU<->GPU e cache de 50 MB/quadro,
-        // medido 2026-12-04); com audio o mpv perde quadros e o Governor pausa. Volta com o zero-copy (#20).
-        if (height > 1440 && s.InterpTargetFps == 0) return new(false, "", 0, 0, "4K: interpolação chega numa próxima versão");
-        bool autoModel = s.InterpModel is not { Length: > 0 } || s.InterpModel == "auto";
-        var model = autoModel ? "4.6" : s.InterpModel;
-        double scale = height > 1080 ? 0.5 : 1.0;
-        if (scale < 1 && model is "4.22_lite" or "4.25_lite") model = "4.6";  // os lite nao aceitam scale 0.5
-        double cap = SynthCapacity(scale, width, height);
+        // ponytail: 4K precisa de um modelo com scale 0.5 (so o 4.4-4.6 tem, e saem corrompidos); o 4.25 lite
+        // em 4K faz ~17 quadros/s, e 24 -> 48 pede 24. Volta quando houver modelo novo com scale 0.5.
+        if (height > 1440) return new(false, "", 0, 0, "4K: interpolação chega numa próxima versão");
+        bool autoModel = s.InterpModel is not { Length: > 0 } or "auto" or "4.4" or "4.5" or "4.6";
+        var model = autoModel ? DefaultModel : s.InterpModel;
+        const double scale = 1.0;
+        double cap = SynthCapacity(width, height);
 
         IEnumerable<int> candidates;
         if (s.InterpTargetFps > 0) candidates = [s.InterpTargetFps];
@@ -168,8 +174,8 @@ public sealed class Interpolation
             if (fps < srcFps * 1.5) continue;  // ganho pequeno demais
             double need = SynthNeeded(srcFps, fps) * Headroom;
             if (cap < need && s.InterpTargetFps == 0) continue;
-            // Qualidade: modelo mais novo se a GPU der conta do mesmo fps (o 4.25 nao aceita scale 0.5)
-            if (autoModel && s.InterpPreset == Presets.Quality && scale == 1 && cap * HeavyModelCost >= need) model = "4.25";
+            // Qualidade: o 4.25 completo se a GPU der conta do mesmo fps
+            if (autoModel && s.InterpPreset == Presets.Quality && cap * HeavyModelCost >= need) model = "4.25";
             return new(true, model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
         }
         return new(false, "", 0, 0, "a GPU não dá conta desta resolução");
@@ -187,14 +193,15 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 1920, 1080, 144), true, 72);           // 144 Hz: 3x, cadencia limpa
         Expect(Plan(s, 23.976, 1920, 1080, 60), true, 60);            // 60 Hz: 2.5x
         Expect(Plan(s, 23.976, 1920, 1080, 120), true, 60);           // 120 Hz: 5x nao cabe, 60 encaixa (2x)
-        Expect(Plan(s, 23.976, 3840, 2160, 60), false, 0);            // 4K: so com o zero-copy (#20)
-        Expect(Plan(new Settings { InterpTargetFps = 48 }, 23.976, 3840, 2160, 60), true, 48, 0.5);  // fps fixo: deixa
+        Expect(Plan(s, 23.976, 3840, 2160, 60), false, 0);            // 4K: sem modelo com scale 0.5
+        if (Plan(new Settings { InterpModel = "4.6" }, 23.976, 1920, 1080, 60).Model != DefaultModel)
+            throw new Exception("4.6 salvo nas configuracoes tem que virar o padrao (sai corrompido)");
         Expect(Plan(s, 59.94, 1920, 1080, 144), false, 0);            // ja e fluido
         Expect(Plan(s, 23.976, 1280, 720, 144), true, 144);           // 720p sobra GPU: 6x
         var eco = new Settings { InterpPreset = Presets.Economy };
         Expect(Plan(eco, 23.976, 1920, 1080, 144), true, 48);         // Economia: 2x
         var q = new Settings { InterpPreset = Presets.Quality };
-        if (Plan(q, 23.976, 1920, 1080, 144).Model != "4.6") throw new Exception("Qualidade: 1080p 72 fps nao cabe no 4.25");
+        if (Plan(q, 23.976, 1920, 1080, 144).Model != DefaultModel) throw new Exception("Qualidade: 1080p 72 fps nao cabe no 4.25");
         if (Plan(q, 23.976, 1280, 720, 60) is not { Model: "4.25", Fps: 60 }) throw new Exception("Qualidade: 720p devia usar 4.25");
         if (Math.Abs(SynthNeeded(24, 72) - 48) > 1e-9 || Math.Abs(SynthNeeded(24, 60) - 48) > 1e-9)
             throw new Exception("SynthNeeded");

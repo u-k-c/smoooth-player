@@ -21,8 +21,8 @@ public static class Benchmarker
     private static Process? _proc;
 
     /// <summary>Capacidade medida para o modelo 4.6 nessa escala, ou null (usa a calibracao de fabrica).</summary>
-    public static Capacity? Measured(double scale) =>
-        _data?.results.FirstOrDefault(r => r.model == "4.6" && r.scale == scale) is { } r
+    public static Capacity? Measured() =>
+        _data?.results.FirstOrDefault(r => r.model == Interpolation.DefaultModel && r.scale == 1.0) is { } r
             ? new Capacity(r.synth_fps, (double)r.width * r.height) : null;
 
     public static void Load()
@@ -38,7 +38,7 @@ public static class Benchmarker
     {
         if (Running || !interp.Available || interp.PythonExe is null) return false;
         if (HwProbe.NvidiaLoad() is not { } gpu) return false;
-        if (_data is { } d && d.gpu == gpu.Name && d.results.Length > 0) return false;
+        if (_data is { } d && d.gpu == gpu.Name && Measured() is not null) return false;
         int maxUtil = int.TryParse(Environment.GetEnvironmentVariable("LOTUS_BENCH_MAX_UTIL"), out var v) ? v : 15;
         if (gpu.Util > maxUtil)
         {
