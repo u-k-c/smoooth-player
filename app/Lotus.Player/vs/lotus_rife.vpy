@@ -16,8 +16,9 @@ import vapoursynth as vs
 core = vs.core
 # o padrao do VapourSynth e cache de ate 4 GB. Pouco cache quebra a reproducao: o VS descarta quadros
 # de origem que ainda serao pedidos, e o mpv ja nao os tem (medido: 256 MB perde ~50 quadros/s; 768 MB
-# desaba depois de ~2 min; 1024 MB fica limpo)
-core.max_cache_size = int(os.environ.get("LOTUS_VS_CACHE_MB", "1024"))
+# desaba depois de ~2 min; 1024 MB fica limpo). Em 4K cada quadro RGBH tem 50 MB: 1 GB toca a 70% da
+# velocidade, 2 GB fica limpo (medido 2026-12-04). Ajustado pela resolucao logo abaixo.
+cache_mb = os.environ.get("LOTUS_VS_CACHE_MB")
 
 cfg = {"model": "4.6", "scale": 1.0, "fps": 60, "scene_detect": True, "streams": 2}
 try:
@@ -30,6 +31,7 @@ model_name = cfg["model"]
 scale = float(cfg["scale"])
 onnx = models / (f"rife_v{model_name}.onnx" if scale == 1 else f"rife_v{model_name}.onnx_scale{scale!r}.onnx")
 clip = video_in  # noqa: F821
+core.max_cache_size = int(cache_mb) if cache_mb else 1024 * max(1, round(clip.width * clip.height / (1920 * 1080 * 2)))
 
 try:
     src_fps = Fraction(container_fps).limit_denominator(1001)  # noqa: F821

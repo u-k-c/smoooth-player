@@ -144,6 +144,9 @@ public sealed class Interpolation
         if (!double.IsFinite(srcFps) || srcFps <= 0) srcFps = 23.976;
         if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
         if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
+        // ponytail: 4K pelo filtro do mpv toca a ~87% da velocidade (copia CPU<->GPU e cache de 50 MB/quadro,
+        // medido 2026-12-04); com audio o mpv perde quadros e o Governor pausa. Volta com o zero-copy (#20).
+        if (height > 1440 && s.InterpTargetFps == 0) return new(false, "", 0, 0, "4K: interpolação chega numa próxima versão");
         bool autoModel = s.InterpModel is not { Length: > 0 } || s.InterpModel == "auto";
         var model = autoModel ? "4.6" : s.InterpModel;
         double scale = height > 1080 ? 0.5 : 1.0;
@@ -184,7 +187,8 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 1920, 1080, 144), true, 72);           // 144 Hz: 3x, cadencia limpa
         Expect(Plan(s, 23.976, 1920, 1080, 60), true, 60);            // 60 Hz: 2.5x
         Expect(Plan(s, 23.976, 1920, 1080, 120), true, 60);           // 120 Hz: 5x nao cabe, 60 encaixa (2x)
-        Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: so 2x
+        Expect(Plan(s, 23.976, 3840, 2160, 60), false, 0);            // 4K: so com o zero-copy (#20)
+        Expect(Plan(new Settings { InterpTargetFps = 48 }, 23.976, 3840, 2160, 60), true, 48, 0.5);  // fps fixo: deixa
         Expect(Plan(s, 59.94, 1920, 1080, 144), false, 0);            // ja e fluido
         Expect(Plan(s, 23.976, 1280, 720, 144), true, 144);           // 720p sobra GPU: 6x
         var eco = new Settings { InterpPreset = Presets.Economy };
@@ -201,13 +205,16 @@ public sealed class Interpolation
     /// <summary>Grava os parametros que o .vpy le e devolve a string do filtro para "vf add".</summary>
     public string Filter(InterpPlan p)
     {
-        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, 2, _abName, Plugin, _trtDir, ModelsDir), InterpJson.Default.InterpConfig);
+        var json = JsonSerializer.Serialize(new InterpConfig(p.Model, p.Scale, p.Fps, true, Env("LOTUS_STREAMS", 2), _abName, Plugin, _trtDir, ModelsDir), InterpJson.Default.InterpConfig);
         Directory.CreateDirectory(Settings.Dir);
         File.WriteAllText(Path.Combine(Settings.Dir, "interp.json"), json);
         // %N% = string de N bytes sem escape: o caminho pode ter ':' e '\'
         int n = System.Text.Encoding.UTF8.GetByteCount(_script);
-        return $"{FilterLabel}:vapoursynth=file=%{n}%{_script}:buffered-frames=8:concurrent-frames=4";
+        return $"{FilterLabel}:vapoursynth=file=%{n}%{_script}:buffered-frames=8:concurrent-frames={Env("LOTUS_VS_CONCURRENT", p.Scale < 1 ? 8 : 4)}";
     }
+
+    private static int Env(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
 }
 
 public sealed record InterpConfig(string model, double scale, int fps, bool scene_detect, int streams, string ab_flag,
