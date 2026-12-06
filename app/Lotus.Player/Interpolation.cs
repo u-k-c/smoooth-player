@@ -142,9 +142,11 @@ public sealed class Interpolation
     // RIFE 4.25 rende ~68% do 4.25 lite (46 contra 67 quadros/s em 1080p, 2026-12-04)
     // ponytail: fator fixo; o Benchmarker pode medir o 4.25 quando o preset Qualidade for o mais usado
     public const double HeavyModelCost = 0.65;
+    private static double HeavyCost => Benchmarker.Ratio("4.25", 1.0) ?? HeavyModelCost;
 
     // modelo de meia escala rende ~3x o cheio no mesmo video (4K: 50 contra 16,7 quadros/s, 2026-12-04)
     public const double HalfScaleGain = 2.9;
+    private static double HalfGain => Benchmarker.Ratio(DefaultModel, 0.5) ?? HalfScaleGain;
 
     /// <summary>
     /// Escolhe o fps alvo: primeiro os que encaixam no Hz do monitor (144 Hz -> 72, 120 Hz -> 60...),
@@ -161,7 +163,7 @@ public sealed class Interpolation
         bool autoModel = half || s.InterpModel is not { Length: > 0 } or "auto" or "4.4" or "4.5" or "4.6";
         var model = autoModel ? DefaultModel : s.InterpModel!;
         double scale = half ? 0.5 : 1.0;
-        double cap = SynthCapacity(width, height) * (half ? HalfScaleGain : 1);
+        double cap = SynthCapacity(width, height) * (half ? HalfGain : 1);
 
         IEnumerable<int> candidates;
         if (s.InterpTargetFps > 0) candidates = [s.InterpTargetFps];
@@ -189,7 +191,7 @@ public sealed class Interpolation
             {
                 if (fps < srcFps * 1.5) continue;  // ganho pequeno demais
                 double need = SynthNeeded(srcFps, fps) * Headroom;
-                bool heavy = canHeavy && cap * HeavyModelCost >= need;
+                bool heavy = canHeavy && cap * HeavyCost >= need;
                 if (heavyOnly && !heavy && s.InterpTargetFps == 0) continue;
                 if (cap < need && s.InterpTargetFps == 0) continue;
                 return new(true, heavy ? "4.25" : model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");

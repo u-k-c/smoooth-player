@@ -54,7 +54,7 @@ public partial class MainWindow : Window
             _bar.Owner = this;
             WireBar();
         };
-        Closing += (_, _) => SaveState();
+        Closing += (_, _) => { SaveResume(); SaveState(); };
         Closed += (_, _) => { _tick.Stop(); Benchmarker.Cancel(); _mpv?.Dispose(); };
         LocationChanged += (_, _) => PlaceBar();
         SizeChanged += (_, _) => PlaceBar();
@@ -76,6 +76,10 @@ public partial class MainWindow : Window
             Benchmarker.Cancel();
             _bar.SetDuration(_mpv.GetDouble("duration"));
             ApplyInterpolation(userToggled: false);
+            LotusCore.Log(LotusCore.Level.Info, $"arquivo: {_mpv.GetString("filename")} · inicio {_mpv.GetDouble("time-pos"):0} s · " +
+                $"{_mpv.GetLong("playlist-pos") + 1}/{_mpv.GetLong("playlist-count")} da playlist");
+            if (_args.AutotestSeconds == 0 && _mpv.GetDouble("time-pos") is > 10 and var start)
+                Toast($"Continuando de {TimeSpan.FromSeconds(start):h\\:mm\\:ss} · Home volta ao início");
             if (_args.AutotestSeconds > 0 && _autotestStart is null)
             {
                 _autotestStart = DateTime.UtcNow;
@@ -84,7 +88,12 @@ public partial class MainWindow : Window
         };
         _mpv.EndFile += reason => { if (reason == 4) Toast("Não foi possível abrir o arquivo"); };
         _tick.Start();
-        if (_args.AutotestSeconds > 0) _mpv.SetString("loop-file", "inf");  // testes longos com clipes curtos
+        if (_args.AutotestSeconds > 0)
+        {
+            _mpv.SetString("loop-file", "inf");  // testes longos com clipes curtos
+            _mpv.SetString("resume-playback", "no");
+            _mpv.SetString("autocreate-playlist", "no");
+        }
         LotusCore.Log(LotusCore.Level.Info, $"mpv pronto; hwdec={_settings.HwDec}");
         if (_args.Files.Length > 0) LoadFiles(_args.Files);
         else ShowIdle(true);
@@ -262,10 +271,35 @@ public partial class MainWindow : Window
         _bar.SetInterp(true, on, _plan.Fps, busy: !on);
     }
 
+    private long _ticks;
+
+    /// <summary>Guarda onde o video parou (ou esquece, se ja esta nos creditos).</summary>
+    private void SaveResume()
+    {
+        if (_mpv is null || _idle || _args.AutotestSeconds > 0) return;
+        double pos = _mpv.GetDouble("time-pos"), dur = _mpv.GetDouble("duration");
+        if (!double.IsFinite(pos) || !double.IsFinite(dur) || dur < 300) return;  // clipe curto: sempre do inicio
+        if (dur - pos < Math.Max(90, dur * 0.05)) _mpv.Command("delete-watch-later-config");
+        else if (pos > 10) _mpv.Command("write-watch-later-config");
+    }
+
+    /// <summary>Outro "Abrir com" enquanto o Lotus esta aberto: troca o video nesta janela.</summary>
+    public void OpenFromOtherInstance(string[] files)
+    {
+        if (files.Length > 0)
+        {
+            SaveResume();
+            LoadFiles(files);
+        }
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
     private void Tick()
     {
         if (_mpv is null) return;
         if (!_idle) _bar.SetPosition(_mpv.Latest("time-pos"));
+        if (++_ticks % 100 == 0) SaveResume();  // a cada 10 s: trocar de episodio ou fechar nao perde a posicao
         WatchInterpolation();
         Govern();
         _bar.SetPerf(_plan is not null && _interpLive && _settings.InterpolationEnabled
@@ -314,8 +348,11 @@ public partial class MainWindow : Window
     private void LoadFiles(IEnumerable<string> paths)
     {
         if (_mpv is null) return;
+        var list = paths.ToList();
+        // um video so: a pasta vira playlist (proximo episodio); varios: so os escolhidos
+        _mpv.SetString("autocreate-playlist", _args.AutotestSeconds == 0 && list.Count(p => !SubExts.Contains(Path.GetExtension(p))) == 1 ? "filter" : "no");
         bool first = true;
-        foreach (var p in paths)
+        foreach (var p in list)
         {
             if (SubExts.Contains(Path.GetExtension(p)))
             {

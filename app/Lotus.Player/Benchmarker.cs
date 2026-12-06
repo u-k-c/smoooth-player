@@ -13,7 +13,7 @@ namespace Lotus.Player;
 public static class Benchmarker
 {
     public sealed record Result(string model, double scale, int width, int height, double synth_fps);
-    public sealed record File(string gpu, Result[] results);
+    public sealed record File(string gpu, Result[] results, bool complete = false);
     public readonly record struct Capacity(double SynthFps, double Pixels);
 
     private static string PathJson => Path.Combine(Settings.Dir, "bench.json");
@@ -24,6 +24,13 @@ public static class Benchmarker
     public static Capacity? Measured() =>
         _data?.results.FirstOrDefault(r => r.model == Interpolation.DefaultModel && r.scale == 1.0) is { } r
             ? new Capacity(r.synth_fps, (double)r.width * r.height) : null;
+
+    /// <summary>Quanto o modelo/escala rende em relacao ao padrao, por pixel (4.25 ~0,65; meia escala ~3), ou null.</summary>
+    public static double? Ratio(string model, double scale)
+    {
+        var r = _data?.results.FirstOrDefault(r => r.model == model && r.scale == scale);
+        return r is not null && Measured() is { } b ? r.synth_fps * r.width * r.height / (b.SynthFps * b.Pixels) : null;
+    }
 
     public static void Load()
     {
@@ -38,7 +45,7 @@ public static class Benchmarker
     {
         if (Running || !interp.Available || interp.PythonExe is null) return false;
         if (HwProbe.NvidiaLoad() is not { } gpu) return false;
-        if (_data is { } d && d.gpu == gpu.Name && Measured() is not null) return false;
+        if (_data is { } d && d.gpu == gpu.Name && d.complete) return false;
         int maxUtil = int.TryParse(Environment.GetEnvironmentVariable("LOTUS_BENCH_MAX_UTIL"), out var v) ? v : 15;
         if (gpu.Util > maxUtil)
         {
@@ -81,9 +88,10 @@ public static class Benchmarker
     {
         try
         {
-            if (p.ExitCode != 0 || !System.IO.File.Exists(tmp)) return;
+            // cancelado no meio (video aberto) fica com o que ja mediu; "complete" diz se falta algo
+            if (!System.IO.File.Exists(tmp)) return;
             var raw = JsonSerializer.Deserialize(System.IO.File.ReadAllText(tmp), BenchJson.Default.File);
-            if (raw is null) return;
+            if (raw is null || raw.results.Length == 0) return;
             var data = raw with { gpu = gpu };
             System.IO.File.WriteAllText(PathJson, JsonSerializer.Serialize(data, BenchJson.Default.File));
             _data = data;
