@@ -2,7 +2,8 @@
 Practical-RIFE, sem as fusoes do export: beta e residual separados, warps separados) rodando em PyTorch.
 
     pip install onnxruntime
-    python tools/check_export_onnx.py 4.25 rife_v4.25.onnx flownet.pkl
+    python tools/export_onnx.py 4.25 --no-fallback -o tmp   # o grafo com a mascara de artefato diverge de proposito
+    python tools/check_export_onnx.py 4.25 tmp/rife_v4.25.onnx flownet.pkl
 
 Passa se a diferenca maxima ficar abaixo de 5e-3 (fp32; o que sobra e arredondamento, maior no lite por causa da escala 32). Nao serve para o --flow-only.
 """

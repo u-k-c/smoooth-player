@@ -240,6 +240,48 @@ public sealed class Interpolation
         return 0;
     }
 
+    private string WarmFile => Path.Combine(Settings.Dir, "warm.txt");
+
+    private string WarmKey(InterpPlan p, int w, int h)
+    {
+        var onnx = Path.Combine(ModelsDir, p.Scale == 1 ? $"rife_v{p.Model}.onnx" : $"rife_v{p.Model}.onnx_scale{p.Scale}.onnx");
+        return $"{p.Model}|{p.Scale}|{w}x{h}|{File.GetLastWriteTimeUtc(onnx).Ticks}|{Plugin}";
+    }
+
+    /// <summary>Engine deste modelo/tamanho ainda nao foi confirmado como pronto: compilar no filtro travaria o mpv.</summary>
+    public bool NeedsWarm(InterpPlan p, int w, int h) =>
+        PythonExe is not null && !(File.Exists(WarmFile) && File.ReadLines(WarmFile).Contains(WarmKey(p, w, h)));
+
+    /// <summary>Compila/carrega o engine num processo a parte (vs\lotus_warm.py), sem bloquear o player. Devolve se deu certo.</summary>
+    public async Task<bool> WarmAsync(InterpPlan p, int w, int h)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(PythonExe!)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        foreach (var a in new[] { "-I", Path.Combine(AppContext.BaseDirectory, "vs", "lotus_warm.py"), Path.Combine(Settings.Dir, "interp.json"), w.ToString(), h.ToString() })
+            psi.ArgumentList.Add(a);
+        try
+        {
+            using var proc = System.Diagnostics.Process.Start(psi)!;
+            try { proc.PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal; } catch (InvalidOperationException) { }
+            var err = proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            if (proc.ExitCode != 0)
+            {
+                LotusCore.Log(LotusCore.Level.Warn, $"preparo do engine falhou ({proc.ExitCode}): {(await err).Trim()}");
+                return false;
+            }
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            LotusCore.Log(LotusCore.Level.Warn, $"preparo do engine: {e.Message}");
+            return false;
+        }
+        File.AppendAllLines(WarmFile, [WarmKey(p, w, h)]);
+        return true;
+    }
+
     /// <summary>Grava os parametros que o .vpy le e devolve a string do filtro para "vf add".</summary>
     public string Filter(InterpPlan p)
     {
