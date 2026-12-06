@@ -22,6 +22,7 @@ public sealed unsafe class MpvPlayer : IDisposable
     public event Action<string, object?>? PropertyChanged;
     public event Action<string[]>? ClientMessage;
     public event Action? FileLoaded;
+    public event Action? SeekStarted, PlaybackRestart;  // chamados na thread de eventos
     public event Action<int>? EndFile;   // 0 = eof, 2 = parado, 4 = erro (mpv_end_file_reason)
 
     public MpvPlayer(nint wid, Settings s, Dispatcher ui)
@@ -104,8 +105,8 @@ public sealed unsafe class MpvPlayer : IDisposable
             ("MBTN_LEFT_DBL", "script-message lotus fullscreen"),
             ("f", "script-message lotus fullscreen"), ("ENTER", "script-message lotus fullscreen"),
             ("ESC", "script-message lotus exit-fullscreen"),
-            ("RIGHT", "seek 5"), ("LEFT", "seek -5"), ("Shift+RIGHT", "seek 1 exact"), ("Shift+LEFT", "seek -1 exact"),
-            ("Ctrl+RIGHT", "seek 30"), ("Ctrl+LEFT", "seek -30"), ("l", "seek 10"), ("j", "seek -10"),
+            ("RIGHT", "seek 5 exact"), ("LEFT", "seek -5 exact"), ("Shift+RIGHT", "seek 1 exact"), ("Shift+LEFT", "seek -1 exact"),
+            ("Ctrl+RIGHT", "seek 30 exact"), ("Ctrl+LEFT", "seek -30 exact"), ("l", "seek 10 exact"), ("j", "seek -10 exact"),
             (".", "frame-step"), (",", "frame-back-step"),
             ("UP", "add volume 5"), ("DOWN", "add volume -5"), ("WHEEL_UP", "add volume 5"), ("WHEEL_DOWN", "add volume -5"),
             ("m", "cycle mute"), ("s", "cycle sub"), ("Shift+s", "cycle sub down"), ("v", "cycle sub-visibility"),
@@ -113,7 +114,7 @@ public sealed unsafe class MpvPlayer : IDisposable
             ("Ctrl+o", "script-message lotus open"), ("i", "script-message lotus stats"),
             ("PGUP", "playlist-prev"), ("PGDWN", "playlist-next"), ("F12", "screenshot"),
             ("[", "add speed -0.25"), ("]", "add speed 0.25"), ("BS", "set speed 1"),
-            ("MBTN_FORWARD", "seek 10"), ("MBTN_BACK", "seek -10"),
+            ("MBTN_FORWARD", "seek 5 exact"), ("MBTN_BACK", "seek -5 exact"),
             ("F1", "script-message lotus interp"), ("t", "script-message lotus interp"),
             ("p", "script-message lotus settings"),
         ];
@@ -152,6 +153,12 @@ public sealed unsafe class MpvPlayer : IDisposable
                     var args = new string[m->NumArgs];
                     for (int i = 0; i < args.Length; i++) args[i] = Mpv.Utf8(((nint*)m->Args)[i]) ?? "";
                     _ui.BeginInvoke(() => ClientMessage?.Invoke(args));
+                    break;
+                case Mpv.EventId.Seek:
+                    SeekStarted?.Invoke();
+                    break;
+                case Mpv.EventId.PlaybackRestart:  // primeiro quadro e audio prontos depois de abrir ou pular
+                    PlaybackRestart?.Invoke();
                     break;
                 case Mpv.EventId.FileLoaded:
                     _ui.BeginInvoke(() => FileLoaded?.Invoke());
