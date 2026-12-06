@@ -96,15 +96,35 @@ __device__ void FlowAt(const __half* f, int W, int H, float px, float py, float 
     o[4] = 1.f / (1.f + __expf(-o[4]));
 }
 
+// Protecao contra corte de cena no 4K (o grafo de 1080p ja faz isso dentro do modelo, ver tools/export_onnx.py): erro medio
+// |warp0 - warp1| do Y numa grade de 1 a cada 4 pixels. Quadros calmos < 0,05, cortes > 0,16 (medido em 959 pares reais).
+template <typename T>
+__device__ void WarpErr(const T* a, const T* b, int w, int h, int bits, const __half* f, int W, int H, float* sum)
+{
+    int x = 4 * (blockIdx.x * blockDim.x + threadIdx.x), y = 4 * (blockIdx.y * blockDim.y + threadIdx.y);
+    float e = 0.f, fl[5];
+    if (x < w && y < h)
+    {
+        FlowAt(f, W, H, x, y, fl);
+        e = fabsf(Bilin(a, w, w, h, x + fl[0], y + fl[1]) - Bilin(b, w, w, h, x + fl[2], y + fl[3])) / (float)((1 << bits) - 1);
+    }
+    for (int o = 16; o > 0; o >>= 1) e += __shfl_down_sync(0xffffffff, e, o);
+    if (((threadIdx.y * blockDim.x + threadIdx.x) & 31) == 0) atomicAdd(sum, e);  // lane 0 de cada warp (16x16 = 8 warps)
+}
+
 // warp + mistura do RIFE direto no YUV (as duas operacoes sao lineares, entao equivalem ao RGB): uma thread
 // por amostra de croma, escreve os 2x2 Y dela. a, b e o: Y+U+V contiguos, w x h, croma (w+1)/2 x (h+1)/2.
 template <typename T>
-__device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, const __half* f, int W, int H)
+__device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, const __half* f, int W, int H, const float* gerr, float t)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x, j = blockIdx.y * blockDim.y + threadIdx.y;
     int cw = (w + 1) / 2, ch = (h + 1) / 2;
     if (i >= cw || j >= ch) return;
     float maxv = (float)((1 << bits) - 1), fl[5];
+    // corte de cena: todos os quadros estao longe de bater, entao sai o original mais proximo em vez do borrao do warp
+    float mean = *gerr / (float)(((w + 3) / 4) * ((h + 3) / 4));
+    float cut = fminf(fmaxf((0.14f - mean) * (1.f / 0.07f), 0.f), 1.f);
+    const T* nearY = t >= 0.49f ? b : a;
     for (int dy = 0; dy < 2; dy++)
         for (int dx = 0; dx < 2; dx++)
         {
@@ -112,6 +132,8 @@ __device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, co
             if (x >= w || y >= h) continue;
             FlowAt(f, W, H, x, y, fl);
             float v = fl[4] * Bilin(a, w, w, h, x + fl[0], y + fl[1]) + (1 - fl[4]) * Bilin(b, w, w, h, x + fl[2], y + fl[3]);
+            float nr = (float)nearY[(size_t)y * w + x];
+            v = nr + (v - nr) * cut;
             o[(size_t)y * w + x] = (T)fminf(fmaxf(rintf(v), 0.f), maxv);
         }
     FlowAt(f, W, H, 2.f * i, 2.f * j + 0.5f, fl);  // croma: a esquerda na horizontal, centrada na vertical
@@ -120,6 +142,8 @@ __device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, co
     {
         const T *pa = a + ys + p * cs, *pb = b + ys + p * cs;
         float v = fl[4] * Bilin(pa, cw, cw, ch, i + fl[0] * 0.5f, j + fl[1] * 0.5f) + (1 - fl[4]) * Bilin(pb, cw, cw, ch, i + fl[2] * 0.5f, j + fl[3] * 0.5f);
+        float nr = (float)(t >= 0.49f ? pb : pa)[(size_t)j * cw + i];
+        v = nr + (v - nr) * cut;
         o[ys + p * cs + (size_t)j * cw + i] = (T)fminf(fmaxf(rintf(v), 0.f), maxv);
     }
 }
@@ -172,13 +196,21 @@ __global__ void yuv2rgb_half_u16(const uint16_t* Y, const uint16_t* U, const uin
 {
     YuvToRgbHalf(Y, U, V, sy, suv, w, h, bits, kr, kb, dst, W, H);
 }
-__global__ void warp_u8(const uint8_t* a, const uint8_t* b, uint8_t* o, int w, int h, int bits, const __half* f, int W, int H)
+__global__ void warp_u8(const uint8_t* a, const uint8_t* b, uint8_t* o, int w, int h, int bits, const __half* f, int W, int H, const float* gerr, float t)
 {
-    WarpYuv(a, b, o, w, h, bits, f, W, H);
+    WarpYuv(a, b, o, w, h, bits, f, W, H, gerr, t);
 }
-__global__ void warp_u16(const uint16_t* a, const uint16_t* b, uint16_t* o, int w, int h, int bits, const __half* f, int W, int H)
+__global__ void warp_u16(const uint16_t* a, const uint16_t* b, uint16_t* o, int w, int h, int bits, const __half* f, int W, int H, const float* gerr, float t)
 {
-    WarpYuv(a, b, o, w, h, bits, f, W, H);
+    WarpYuv(a, b, o, w, h, bits, f, W, H, gerr, t);
+}
+__global__ void warp_err_u8(const uint8_t* a, const uint8_t* b, int w, int h, int bits, const __half* f, int W, int H, float* sum)
+{
+    WarpErr(a, b, w, h, bits, f, W, H, sum);
+}
+__global__ void warp_err_u16(const uint16_t* a, const uint16_t* b, int w, int h, int bits, const __half* f, int W, int H, float* sum)
+{
+    WarpErr(a, b, w, h, bits, f, W, H, sum);
 }
 __global__ void rgb2yuv_u8(const __half* src, int W, int H, uint8_t* Y, uint8_t* U, uint8_t* V, int sy, int suv, int w, int h, int bits, float kr, float kb)
 {

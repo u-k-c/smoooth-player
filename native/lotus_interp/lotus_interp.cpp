@@ -127,6 +127,7 @@ struct Slot
     char* in = nullptr;
     char* out = nullptr;
     char* yuv = nullptr;  // caminho YUV: quadro de saida, Y+U+V contiguos
+    float* gerr = nullptr;  // modo half: soma do erro dos warps (deteccao de corte), zerada a cada quadro
 };
 
 // Quadro de origem ja na GPU (caminho YUV). Cada quadro de origem serve a varios quadros de saida (24 -> 60 fps:
@@ -151,7 +152,7 @@ struct Interp
     int vw = 0, vh = 0, bits = 8, bytes = 1;  // tamanho e amostra do video
     float kr = 0.2126f, kb = 0.0722f;
     CUmodule mod = nullptr;
-    CUfunction toRgb = nullptr, toYuv = nullptr, warp = nullptr;
+    CUfunction toRgb = nullptr, toYuv = nullptr, warp = nullptr, warpErr = nullptr;
     int64_t num = 2, den = 1;  // multiplicador num/den
     Logger log;
     IRuntime* runtime = nullptr;
@@ -176,6 +177,7 @@ struct Interp
             cudaFree(s.in);
             cudaFree(s.out);
             cudaFree(s.yuv);
+            cudaFree(s.gerr);
             if (s.stream) cudaStreamDestroy(s.stream);
         }
         for (auto& e : cache)
@@ -217,11 +219,15 @@ struct Interp
         return cuLaunchKernel(toRgb, (W + 15) / 16, (H + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
     }
 
-    CUresult Warp(const char* aDev, const char* bDev, char* oDev, const char* flowDev, cudaStream_t st) const
+    CUresult Warp(const char* aDev, const char* bDev, char* oDev, const char* flowDev, float* gerr, float t, cudaStream_t st) const
     {
-        CUdeviceptr A = (CUdeviceptr)aDev, B = (CUdeviceptr)bDev, O = (CUdeviceptr)oDev, F = (CUdeviceptr)flowDev;
+        CUdeviceptr A = (CUdeviceptr)aDev, B = (CUdeviceptr)bDev, O = (CUdeviceptr)oDev, F = (CUdeviceptr)flowDev, G = (CUdeviceptr)gerr;
         int ww = vw, hh = vh, b = bits, W = w, H = h;
-        void* args[] = {&A, &B, &O, &ww, &hh, &b, &F, &W, &H};
+        cudaMemsetAsync(gerr, 0, sizeof(float), st);
+        void* eargs[] = {&A, &B, &ww, &hh, &b, &F, &W, &H, &G};
+        auto r = cuLaunchKernel(warpErr, (((vw + 3) / 4) + 15) / 16, (((vh + 3) / 4) + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, eargs, nullptr);
+        if (r != CUDA_SUCCESS) return r;
+        void* args[] = {&A, &B, &O, &ww, &hh, &b, &F, &W, &H, &G, &t};
         return cuLaunchKernel(warp, (Cw() + 15) / 16, (Ch() + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
     }
 
@@ -338,7 +344,7 @@ struct Interp
         if (yuv)
         {
             char* o = s.yuv;
-            ok = ok && (half ? Warp(sa->dev, sb->dev, o, s.out, s.stream) : ToYuv(s.out, o, s.stream)) == CUDA_SUCCESS;
+            ok = ok && (half ? Warp(sa->dev, sb->dev, o, s.out, s.gerr, t, s.stream) : ToYuv(s.out, o, s.stream)) == CUDA_SUCCESS;
             pin = TakePin();
             if (pin)
                 cudaMemcpyAsync(pin, o, YuvSize(), cudaMemcpyDeviceToHost, s.stream);
@@ -553,7 +559,8 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
         if (cuModuleLoadData(&d.mod, kLotusPtx) != CUDA_SUCCESS ||
             cuModuleGetFunction(&d.toRgb, d.mod, ((d.half ? "yuv2rgb_half" : "yuv2rgb") + sfx).c_str()) != CUDA_SUCCESS ||
             cuModuleGetFunction(&d.toYuv, d.mod, ("rgb2yuv" + sfx).c_str()) != CUDA_SUCCESS ||
-            cuModuleGetFunction(&d.warp, d.mod, ("warp" + sfx).c_str()) != CUDA_SUCCESS)
+            cuModuleGetFunction(&d.warp, d.mod, ("warp" + sfx).c_str()) != CUDA_SUCCESS ||
+            cuModuleGetFunction(&d.warpErr, d.mod, ("warp_err" + sfx).c_str()) != CUDA_SUCCESS)
             return "kernels de cor nao carregaram (driver antigo?)";
     }
 
@@ -610,7 +617,7 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
         if (!s.ctx) return "createExecutionContext falhou (VRAM?)";
         if (cudaStreamCreateWithFlags(&s.stream, cudaStreamNonBlocking) != cudaSuccess ||
             cudaMalloc((void**)&s.in, 11 * plane) != cudaSuccess || cudaMalloc((void**)&s.out, (d.half ? 5 : 3) * plane) != cudaSuccess ||
-            (d.yuv && cudaMalloc((void**)&s.yuv, d.YuvSize()) != cudaSuccess))
+            (d.yuv && cudaMalloc((void**)&s.yuv, d.YuvSize()) != cudaSuccess) || cudaMalloc((void**)&s.gerr, sizeof(float)) != cudaSuccess)
             return "sem VRAM para os buffers";
         cudaMemcpy(s.in + 7 * plane, grid.data(), 4 * plane, cudaMemcpyHostToDevice);
         s.ctx->setInputShape(inName, Dims4{1, 11, d.h, d.w});
