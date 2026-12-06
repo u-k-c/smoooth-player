@@ -121,9 +121,12 @@ __device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, co
     int cw = (w + 1) / 2, ch = (h + 1) / 2;
     if (i >= cw || j >= ch) return;
     float maxv = (float)((1 << bits) - 1), fl[5];
-    // corte de cena: todos os quadros estao longe de bater, entao sai o original mais proximo em vez do borrao do warp
+    // mesma regra do grafo ONNX (tools/export_onnx.py), limites um pouco menores porque o erro e so de luma e o fluxo e de meia resolucao: o erro medio de |warp0 - warp1| diz quanto confiar no fluxo.
+    // ate 0,03 e o RIFE puro, de 0,075 em diante so a mistura dos dois quadros (borrao de movimento, sem manchas) e acima
+    // de 0,17 e corte de cena: sai o quadro original mais proximo em vez de uma dissolucao
     float mean = *gerr / (float)(((w + 3) / 4) * ((h + 3) / 4));
-    float cut = fminf(fmaxf((0.14f - mean) * (1.f / 0.07f), 0.f), 1.f);
+    float trust = fminf(fmaxf((0.075f - mean) * (1.f / 0.045f), 0.f), 1.f);
+    float cut = fminf(fmaxf((0.17f - mean) * (1.f / 0.06f), 0.f), 1.f);
     const T* nearY = t >= 0.49f ? b : a;
     for (int dy = 0; dy < 2; dy++)
         for (int dx = 0; dx < 2; dx++)
@@ -132,8 +135,9 @@ __device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, co
             if (x >= w || y >= h) continue;
             FlowAt(f, W, H, x, y, fl);
             float v = fl[4] * Bilin(a, w, w, h, x + fl[0], y + fl[1]) + (1 - fl[4]) * Bilin(b, w, w, h, x + fl[2], y + fl[3]);
-            float nr = (float)nearY[(size_t)y * w + x];
-            v = nr + (v - nr) * cut;
+            float nr = (float)nearY[(size_t)y * w + x], ba = (float)a[(size_t)y * w + x], bb = (float)b[(size_t)y * w + x];
+            float base = nr + (ba + (bb - ba) * t - nr) * cut;
+            v = base + (v - base) * trust;
             o[(size_t)y * w + x] = (T)fminf(fmaxf(rintf(v), 0.f), maxv);
         }
     FlowAt(f, W, H, 2.f * i, 2.f * j + 0.5f, fl);  // croma: a esquerda na horizontal, centrada na vertical
@@ -142,8 +146,9 @@ __device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, co
     {
         const T *pa = a + ys + p * cs, *pb = b + ys + p * cs;
         float v = fl[4] * Bilin(pa, cw, cw, ch, i + fl[0] * 0.5f, j + fl[1] * 0.5f) + (1 - fl[4]) * Bilin(pb, cw, cw, ch, i + fl[2] * 0.5f, j + fl[3] * 0.5f);
-        float nr = (float)(t >= 0.49f ? pb : pa)[(size_t)j * cw + i];
-        v = nr + (v - nr) * cut;
+        float nr = (float)(t >= 0.49f ? pb : pa)[(size_t)j * cw + i], ba = (float)pa[(size_t)j * cw + i], bb = (float)pb[(size_t)j * cw + i];
+        float base = nr + (ba + (bb - ba) * t - nr) * cut;
+        v = base + (v - base) * trust;
         o[ys + p * cs + (size_t)j * cw + i] = (T)fminf(fmaxf(rintf(v), 0.f), maxv);
     }
 }
