@@ -8,7 +8,7 @@
 //   5/6 = BT.601, 9 = BT.2020 (codigos do VapourSynth/H.273).
 // - ou clip RGBH com largura/altura ja alinhadas (caminho antigo; usado pelo teste contra o vs-mlrt).
 // - onnx no formato "v1" (11 canais: img0 RGB, img1 RGB, timestep, grade x, grade y, 2/(w-1), 2/(h-1)).
-// - onnx so de fluxo (tools/rife_scale.py, saida lotus_flow_mask): roda em meia resolucao e o warp final
+// - onnx so de fluxo (tools/export_onnx.py --flow-only, saida lotus_flow_mask): roda em meia resolucao e o warp final
 //   acontece no kernel, direto no YUV em resolucao cheia (4K: 50 quadros/s contra 17 do modelo cheio).
 //   So com clip YUV e align multiplo de 64.
 // - O engine TensorRT e compilado uma vez por (modelo, resolucao, GPU, versao) e fica em engine_dir.
@@ -133,7 +133,7 @@ struct Interp
     VSVideoInfo vi{};
     int srcFrames = 0, w = 0, h = 0;  // w/h: tamanho do modelo (com pad)
     bool yuv = false;
-    bool half = false;  // modelo so de fluxo (tools/rife_scale.py): roda em meia resolucao, warp final no kernel
+    bool half = false;  // modelo so de fluxo (tools/export_onnx.py --flow-only): roda em meia resolucao, warp final no kernel
     int vw = 0, vh = 0, bits = 8, bytes = 1;  // tamanho e amostra do video
     float kr = 0.2126f, kb = 0.0722f;
     CUmodule mod = nullptr;

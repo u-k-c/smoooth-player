@@ -17,7 +17,7 @@ Ultima revisao: 2026-12-04 (fase 2).
 | Headers do TensorRT (NVIDIA/TensorRT OSS) | Apache-2.0 | so para compilar | aviso + NOTICE | ok |
 | CUDA cudart (linkado estatico no lotus_interp) | CUDA EULA, Anexo A (redistribuivel) | lib estatica | aviso da NVIDIA | ok |
 | Driver NVIDIA (nvcuda.dll) | - | do sistema, nao distribuimos | - | ok |
-| Modelos RIFE 4.x (Practical-RIFE, hzwer) em ONNX | MIT | arquivos .onnx | aviso de copyright | hoje vem do vs-mlrt; **gerar os nossos (tools/export_onnx.py)** para nao depender da conversao de terceiros |
+| Modelos RIFE 4.x (Practical-RIFE, hzwer) em ONNX | MIT | arquivos .onnx | aviso de copyright | exportados por nos (`tools/export_onnx.py`) dos pesos oficiais, conferidos por SHA-256; textos em `models/LICENSE-*.txt`. Ressalva: o espelho do lite e do 4.25 nao e o Google Drive do autor (mesmo arquivo, mesmo hash) |
 
 ## So no prototipo (nao vai no instalador)
 
@@ -30,5 +30,5 @@ Ultima revisao: 2026-12-04 (fase 2).
 ## Pendencias
 
 1. Fase 5 (instalador): copiar so os redistribuiveis do TensorRT, juntar os textos (LGPL-2.1, PSF, MIT, Apache-2.0 + NOTICE, avisos NVIDIA) em `licenses/` e mostrar no "Sobre".
-2. Trocar os ONNX do vs-mlrt pelos exportados por nos a partir do Practical-RIFE (MIT).
+2. ~~Trocar os ONNX do vs-mlrt pelos exportados por nos~~ feito (`tools/export_onnx.py`, 4.25 e 4.25 lite). Falta o 4.6 do prototipo (saiu da lista oficial; nao entra no app) e, na fase 5, copiar os dois LICENSE de `models/` para `licenses/`.
 3. Fixar no README de `third_party/` a URL do codigo-fonte do build do libmpv usado.

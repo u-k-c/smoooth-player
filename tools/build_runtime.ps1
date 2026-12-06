@@ -3,11 +3,11 @@
 #
 #   powershell -File tools\build_runtime.ps1 [-Out <pasta>] [-TrtSource <pasta com as DLLs>] [-Arch sm120]
 #
-# ponytail: TrtSource/Models vem da instalacao do vs-mlrt do prototipo; na fase 5 vem do zip da NVIDIA.
+# ponytail: TrtSource vem da instalacao do vs-mlrt do prototipo; na fase 5 vem do zip da NVIDIA.
+# Os modelos saem de tools/export_onnx.py: o python do PATH precisa de torch e onnx (ver o cabecalho dele).
 param(
     [string]$Out = (Join-Path $PSScriptRoot "..\app\Lotus.Player\bin\Release\net10.0-windows\win-x64\runtime"),
     [string]$TrtSource = (Join-Path $PSScriptRoot "..\prototype\.venv\Lib\site-packages\vapoursynth\plugins\vsmlrt-cuda"),
-    [string]$Models = (Join-Path $PSScriptRoot "..\prototype\.venv\Lib\site-packages\vapoursynth\plugins\models\rife"),
     [string]$Arch = ""
 )
 $ErrorActionPreference = "Stop"
@@ -35,7 +35,8 @@ if (-not (Test-Path "$vsDir\vsscript.dll")) {
     }
     $x = "$tmp\vs-wheel"
     Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue
-    Expand-Archive $whl.FullName $x -Force   # wheel = zip
+    Copy-Item $whl.FullName "$($whl.FullName).zip" -Force   # wheel = zip, mas o Expand-Archive so aceita a extensao .zip
+    Expand-Archive "$($whl.FullName).zip" $x -Force
     New-Item -ItemType Directory -Force "$py\Lib\site-packages" | Out-Null
     Copy-Item "$x\vapoursynth" "$py\Lib\site-packages" -Recurse -Force
     Get-ChildItem $vsDir -Recurse -Include *.pdb, *.pyi | Remove-Item
@@ -59,14 +60,19 @@ foreach ($dll in $dlls) {
     Copy-Item "$TrtSource\$dll" $trt -Force
 }
 
-# 4) Modelos RIFE usados pelo Planner (4.25 lite padrao, 4.25 do preset Qualidade).
-#    O 4.6 saiu: gera quadros corrompidos no TensorRT 10.16 (ver Interpolation.DefaultModel).
+# 4) Modelos RIFE exportados dos pesos oficiais (Practical-RIFE, MIT): 4.25 lite padrao, 4.25 do preset Qualidade e a
+#    variante de fluxo (--flow-only) para acima de 1440p. O 4.6 saiu: gera quadros corrompidos no TensorRT 10.16
+#    (ver Interpolation.DefaultModel). Os pesos baixados ficam em $tmp.
 $m = Join-Path $Out "models\rife"
 New-Item -ItemType Directory -Force $m | Out-Null
-foreach ($f in "rife_v4.25_lite.onnx", "rife_v4.25.onnx") { Copy-Item "$Models\$f" $m -Force }
-# variante de meia escala para acima de 1440p (precisa do pacote onnx no python do PATH)
-python (Join-Path $PSScriptRoot "rife_scale.py") "$m\rife_v4.25_lite.onnx" | Out-Null
-if ($LASTEXITCODE) { throw "rife_scale.py falhou" }
+$exp = Join-Path $PSScriptRoot "export_onnx.py"
+Push-Location $tmp
+try {
+    foreach ($a in @(@("4.25_lite"), @("4.25"), @("4.25_lite", "--flow-only"))) {
+        python $exp @a -o $m | Out-Null
+        if ($LASTEXITCODE) { throw "export_onnx.py $a falhou" }
+    }
+} finally { Pop-Location }
 
 $mb = [int]((Get-ChildItem $Out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
 Write-Host "runtime pronto em $Out ($mb MB)"
