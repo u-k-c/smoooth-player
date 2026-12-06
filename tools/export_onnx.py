@@ -46,10 +46,15 @@ MODELS = {
 }
 
 
-# Mascara de artefato (medida em 959 pares de uma cena de tiroteio, 24 fps): erro = |warp0 - warp1| medio
-# nos canais. Quadros calmos ficam abaixo de 0,05 (media do quadro); cortes de cena ficam acima de 0,16.
-PIX_LO, PIX_HI = 0.06, 0.14  # erro local (media 9x9): 0,06 ainda e RIFE puro, 0,14 ja e so o quadro original
-GLOBAL_LO, GLOBAL_HI = 0.07, 0.14  # erro medio do quadro: acima disso (corte) o quadro inteiro e o original
+# Mascara de artefato (medida em 1080p numa cena de tiroteio, 24 fps, pares reais de quadros):
+# erro = |warp0 - warp1| medio nos canais. Quadros calmos ficam em 0,006-0,025; movimento forte onde o RIFE estilhaca
+# a imagem em manchas, em 0,066-0,10; cortes de cena, acima de 0,27.
+# So o erro do quadro inteiro decide o quanto confiar no RIFE (o erro local em borda de oclusao e normal, o RIFE resolve e
+# a mascara local so rasgava a borda: medido). A mascara local ficou so para regioes realmente quebradas, bem suavizada.
+TRUST_LO, TRUST_HI = 0.035, 0.09  # erro medio do quadro: ate 0,035 e RIFE puro, de 0,09 em diante so a mistura dos dois quadros
+CUT_LO, CUT_HI = 0.13, 0.19  # acima disso e corte: a mistura vira o quadro original mais proximo (dissolucao nao)
+PIX_POOL, PIX_PASSES = 15, 3  # suavizacao do erro local (3 passes de media 15x15, bordas macias)
+PIX_LO, PIX_HI = 0.12, 0.30  # erro local suavizado: so aqui o pedaco quebrado vira mistura
 
 
 def conv(i, o, k=3, s=1, p=1):
@@ -152,16 +157,19 @@ class IFNet(nn.Module):
         if not self.fallback:
             return rife
         err = (w0 - w1).abs().mean(1, keepdim=True)
-        local = F.avg_pool2d(err, 9, 1, 4, count_include_pad=False)
+        local = err
+        for _ in range(PIX_PASSES):
+            local = F.avg_pool2d(local, PIX_POOL, 1, PIX_POOL // 2, count_include_pad=False)
         whole = err.mean((2, 3), keepdim=True)
         conf = ((PIX_HI - local) * (1 / (PIX_HI - PIX_LO))).clamp(0, 1)
-        cut = ((GLOBAL_HI - whole) * (1 / (GLOBAL_HI - GLOBAL_LO))).clamp(0, 1)  # 0 = corte de cena
+        trust = ((TRUST_HI - whole) * (1 / (TRUST_HI - TRUST_LO))).clamp(0, 1)
+        cut = ((CUT_HI - whole) * (1 / (CUT_HI - CUT_LO))).clamp(0, 1)  # 0 = corte de cena
         r = ((t - 0.49) * 100).clamp(0, 1)  # t >= 0,5: o quadro 1 e o mais proximo
         near = img0 + (img1 - img0) * r
-        # onde so o fluxo falhou (movimento rapido) a mistura dos dois quadros move o objeto como borrao de movimento, sem
+        # onde o fluxo falha (movimento rapido) a mistura dos dois quadros move o objeto como borrao de movimento, sem
         # tranco; no corte a mistura seria uma dissolucao, ai fica o quadro mais proximo
         base = near + (img0 + (img1 - img0) * t - near) * cut
-        return base + (rife - base) * (conf * cut)
+        return base + (rife - base) * (conf * trust)
 
 
 def permute_inputs(net):
