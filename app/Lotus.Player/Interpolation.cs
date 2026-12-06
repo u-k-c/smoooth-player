@@ -158,7 +158,7 @@ public sealed class Interpolation
         if (!double.IsFinite(srcFps) || srcFps <= 0) srcFps = 23.976;
         if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
         if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
-        // acima de 1440p o fluxo sai em meia resolucao (tools/rife_scale.py), que so existe para o modelo padrao
+        // acima de 1440p o fluxo sai em meia resolucao (tools/export_onnx.py --flow-only), que so existe para o modelo padrao
         bool half = height > 1440;
         bool autoModel = half || s.InterpModel is not { Length: > 0 } or "auto" or "4.4" or "4.5" or "4.6";
         var model = autoModel ? DefaultModel : s.InterpModel!;
