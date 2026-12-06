@@ -124,7 +124,19 @@ struct Slot
     cudaStream_t stream = nullptr;
     char* in = nullptr;
     char* out = nullptr;
-    char* yuv = nullptr;  // caminho YUV: quadro a, quadro b e saida, cada um Y+U+V contiguos
+    char* yuv = nullptr;  // caminho YUV: quadro de saida, Y+U+V contiguos
+};
+
+// Quadro de origem ja na GPU (caminho YUV). Cada quadro de origem serve a varios quadros de saida (24 -> 60 fps:
+// ~1,5 por par) e a dois pares (como b de um e a do seguinte): subir de novo custa PCIe, que no 4K pesa ~20%.
+struct Src
+{
+    int idx = -1;
+    char* dev = nullptr;
+    cudaEvent_t ready = nullptr;  // upload enfileirado e concluido na stream de quem subiu
+    int refs = 0;
+    bool loading = false;
+    uint64_t used = 0;
 };
 
 struct Interp
@@ -146,6 +158,9 @@ struct Interp
     std::mutex m;
     std::condition_variable cv;
     std::vector<int> idle;
+    std::vector<Src> cache;
+    uint64_t tick = 0;
+    std::vector<char*> pinFree;  // buffers pinned para a volta GPU -> CPU: a DMA roda a toda velocidade e a stream sai logo
     HANDLE abMap = nullptr;
     const volatile uint8_t* ab = nullptr;
 
@@ -160,6 +175,12 @@ struct Interp
             cudaFree(s.yuv);
             if (s.stream) cudaStreamDestroy(s.stream);
         }
+        for (auto& e : cache)
+        {
+            cudaFree(e.dev);
+            if (e.ready) cudaEventDestroy(e.ready);
+        }
+        for (auto* p : pinFree) cudaFreeHost(p);
         delete engine;
         delete runtime;
         if (mod) cuModuleUnload(mod);
@@ -210,7 +231,76 @@ struct Interp
         return cuLaunchKernel(toYuv, (Cw() + 15) / 16, (Ch() + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
     }
 
-    std::string Run(const VSFrame* a, const VSFrame* b, float t, VSFrame* dst, const VSAPI* vsapi)
+    // Devolve o quadro idx na GPU (sobe se ainda nao esta). Quem chama espera Src::ready na propria stream e solta com Release.
+    Src* Acquire(int idx, const VSFrame* f, cudaStream_t st, const VSAPI* vsapi)
+    {
+        std::unique_lock lk(m);
+        for (;;)
+        {
+            for (auto& e : cache)
+                if (e.idx == idx)
+                {
+                    e.refs++;
+                    e.used = ++tick;
+                    cv.wait(lk, [&] { return !e.loading; });
+                    return &e;
+                }
+            Src* v = nullptr;
+            for (auto& e : cache)
+                if (e.refs == 0 && (!v || e.used < v->used)) v = &e;
+            if (!v)
+            {
+                cv.wait(lk);  // todos em uso: espera alguem soltar
+                continue;
+            }
+            v->idx = idx;
+            v->refs = 1;
+            v->loading = true;
+            v->used = ++tick;
+            lk.unlock();
+            Upload(f, v->dev, st, vsapi);
+            cudaEventRecord(v->ready, st);
+            lk.lock();
+            v->loading = false;
+            cv.notify_all();
+            return v;
+        }
+    }
+
+    void Release(Src* a, Src* b)
+    {
+        {
+            std::lock_guard lk(m);
+            a->refs--;
+            b->refs--;
+        }
+        cv.notify_all();
+    }
+
+    char* TakePin()
+    {
+        {
+            std::lock_guard lk(m);
+            if (!pinFree.empty())
+            {
+                char* p = pinFree.back();
+                pinFree.pop_back();
+                return p;
+            }
+        }
+        char* p = nullptr;
+        return cudaHostAlloc((void**)&p, YuvSize(), cudaHostAllocDefault) == cudaSuccess ? p : nullptr;
+    }
+
+    void GivePin(char* p)
+    {
+        if (!p) return;
+        std::lock_guard lk(m);
+        pinFree.push_back(p);
+    }
+
+    // ia: indice do quadro a na origem (b = ia + 1)
+    std::string Run(int ia, const VSFrame* a, const VSFrame* b, float t, VSFrame* dst, const VSAPI* vsapi)
     {
         int si;
         {
@@ -221,15 +311,17 @@ struct Interp
         }
         Slot& s = slots[si];
         size_t row = (size_t)w * 2, plane = Plane();
-        // ponytail: copias de memoria paginavel e o quadro b sobe de novo como a do par seguinte;
-        // cache de quadros na GPU / pinned se o PCIe virar gargalo
+        // ponytail: o upload dos quadros novos ainda parte de memoria paginavel (so ~0,4 por quadro de saida);
+        // buffer pinned tambem na ida se o PCIe voltar a pesar
         bool ok = true;
+        Src *sa = nullptr, *sb = nullptr;
         if (yuv)
         {
-            size_t ys = YuvSize();
-            Upload(a, s.yuv, s.stream, vsapi);
-            Upload(b, s.yuv + ys, s.stream, vsapi);
-            ok = ToRgb(s.yuv, s.in, s.stream) == CUDA_SUCCESS && ToRgb(s.yuv + ys, s.in + 3 * plane, s.stream) == CUDA_SUCCESS;  // toRgb e a de meia resolucao no modo half
+            sa = Acquire(ia, a, s.stream, vsapi);
+            sb = Acquire(ia + 1, b, s.stream, vsapi);
+            cudaStreamWaitEvent(s.stream, sa->ready, 0);
+            cudaStreamWaitEvent(s.stream, sb->ready, 0);
+            ok = ToRgb(sa->dev, s.in, s.stream) == CUDA_SUCCESS && ToRgb(sb->dev, s.in + 3 * plane, s.stream) == CUDA_SUCCESS;  // toRgb e a de meia resolucao no modo half
         }
         else
             for (int c = 0; c < 3; c++)
@@ -239,17 +331,24 @@ struct Interp
             }
         cuMemsetD16Async((CUdeviceptr)(s.in + 6 * plane), ToHalf(t), (size_t)w * h, (CUstream)s.stream);
         ok = ok && s.ctx->enqueueV3(s.stream);
+        char* pin = nullptr;
         if (yuv)
         {
-            char* o = s.yuv + 2 * YuvSize();
-            ok = ok && (half ? Warp(s.yuv, s.yuv + YuvSize(), o, s.out, s.stream) : ToYuv(s.out, o, s.stream)) == CUDA_SUCCESS;
-            size_t off = 0;
-            for (int p = 0; p < 3; p++)
+            char* o = s.yuv;
+            ok = ok && (half ? Warp(sa->dev, sb->dev, o, s.out, s.stream) : ToYuv(s.out, o, s.stream)) == CUDA_SUCCESS;
+            pin = TakePin();
+            if (pin)
+                cudaMemcpyAsync(pin, o, YuvSize(), cudaMemcpyDeviceToHost, s.stream);
+            else  // sem memoria pinned: copia direto, devagar
             {
-                size_t prow = size_t(p ? Cw() : vw) * bytes;
-                int rows = p ? Ch() : vh;
-                cudaMemcpy2DAsync(vsapi->getWritePtr(dst, p), vsapi->getStride(dst, p), o + off, prow, prow, rows, cudaMemcpyDeviceToHost, s.stream);
-                off += prow * rows;
+                size_t off = 0;
+                for (int p = 0; p < 3; p++)
+                {
+                    size_t prow = size_t(p ? Cw() : vw) * bytes;
+                    int rows = p ? Ch() : vh;
+                    cudaMemcpy2DAsync(vsapi->getWritePtr(dst, p), vsapi->getStride(dst, p), o + off, prow, prow, rows, cudaMemcpyDeviceToHost, s.stream);
+                    off += prow * rows;
+                }
             }
         }
         else
@@ -260,7 +359,24 @@ struct Interp
             std::lock_guard lk(m);
             idle.push_back(si);
         }
-        cv.notify_one();
+        cv.notify_all();
+        if (yuv) Release(sa, sb);
+        if (pin)  // a stream ja esta livre: a copia para o quadro do VapourSynth roda fora dela
+        {
+            size_t off = 0;
+            for (int p = 0; p < 3; p++)
+            {
+                size_t prow = size_t(p ? Cw() : vw) * bytes;
+                int rows = p ? Ch() : vh;
+                uint8_t* d = vsapi->getWritePtr(dst, p);
+                ptrdiff_t stride = vsapi->getStride(dst, p);
+                if ((size_t)stride == prow) std::memcpy(d, pin + off, prow * rows);
+                else
+                    for (int y = 0; y < rows; y++) std::memcpy(d + y * stride, pin + off + y * prow, prow);
+                off += prow * rows;
+            }
+            GivePin(pin);
+        }
         if (!ok) return "enqueueV3 / kernel de cor falhou";
         if (e != cudaSuccess) return std::string("CUDA: ") + cudaGetErrorString(e);
         return {};
@@ -300,7 +416,7 @@ const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameDat
     {
         const VSFrame* b = vsapi->getFrameFilter(i + 1, d->node, fc);
         dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, a, core);
-        auto err = d->Run(a, b, float(rem) / float(d->num), dst, vsapi);
+        auto err = d->Run(i, a, b, float(rem) / float(d->num), dst, vsapi);
         vsapi->freeFrame(b);
         if (!err.empty())
         {
@@ -450,13 +566,20 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
         if (!s.ctx) return "createExecutionContext falhou (VRAM?)";
         if (cudaStreamCreateWithFlags(&s.stream, cudaStreamNonBlocking) != cudaSuccess ||
             cudaMalloc((void**)&s.in, 11 * plane) != cudaSuccess || cudaMalloc((void**)&s.out, (d.half ? 5 : 3) * plane) != cudaSuccess ||
-            (d.yuv && cudaMalloc((void**)&s.yuv, 3 * d.YuvSize()) != cudaSuccess))
+            (d.yuv && cudaMalloc((void**)&s.yuv, d.YuvSize()) != cudaSuccess))
             return "sem VRAM para os buffers";
         cudaMemcpy(s.in + 7 * plane, grid.data(), 4 * plane, cudaMemcpyHostToDevice);
         s.ctx->setInputShape(inName, Dims4{1, 11, d.h, d.w});
         s.ctx->setTensorAddress(inName, s.in);
         s.ctx->setTensorAddress(outName, s.out);
         d.idle.push_back(i);
+    }
+    if (d.yuv)
+    {
+        d.cache.resize(2 * (size_t)streams + 4);  // cada Run segura 2; sobra para os que acabaram de sair
+        for (auto& e : d.cache)
+            if (cudaMalloc((void**)&e.dev, d.YuvSize()) != cudaSuccess || cudaEventCreateWithFlags(&e.ready, cudaEventDisableTiming) != cudaSuccess)
+                return "sem VRAM para o cache de quadros";
     }
     return {};
 }
