@@ -180,6 +180,7 @@ public partial class MainWindow : Window
     private void ApplyInterpolation(bool userToggled)
     {
         if (_mpv is null || _idle) return;
+        _warmToken++;  // cancela um preparo de engine pendente (outro video ou outra configuracao)
         var plan = _settings.InterpolationEnabled && _interp.Available
             ? Interpolation.Plan(_settings, _mpv.GetDouble("container-fps"), (int)_mpv.GetLong("width"),
                 (int)_mpv.GetLong("height"), _mpv.GetDouble("display-fps"))
@@ -201,9 +202,28 @@ public partial class MainWindow : Window
             return;
         }
 
+        var vf = _interp.Filter(plan);  // grava o interp.json que o preparo do engine tambem le
+        int w = (int)_mpv.GetLong("width"), h = (int)_mpv.GetLong("height");
+        if (!_interp.NeedsWarm(plan, w, h)) { StartFilter(plan, vf); return; }
+
+        // engine novo: compila fora do mpv, que segue tocando o video normal (no filtro travava a janela por ~1 min)
+        int token = ++_warmToken;
+        LotusCore.Log(LotusCore.Level.Info, $"interpolacao: preparando engine {plan.Model} {w}x{h} em segundo plano");
+        _mpv.ShowText("Preparando a interpolação (primeira vez neste tamanho, ~1 min). O vídeo segue normal.", 120000);
+        _bar.SetInterp(true, false, plan.Fps);
+        _ = _interp.WarmAsync(plan, w, h).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
+        {
+            if (token == _warmToken && _plan is null && !_idle && _mpv is not null) StartFilter(plan, vf);
+        }));
+    }
+
+    private int _warmToken;
+
+    private void StartFilter(InterpPlan plan, string vf)
+    {
         UseRife(true);
         _interp.AbOn = true;
-        _mpv.Command("vf", "add", _interp.Filter(plan));
+        _mpv!.Command("vf", "add", vf);
         _plan = plan;
         _interpSince = DateTime.UtcNow;
         LotusCore.Log(LotusCore.Level.Info, $"interpolacao: RIFE {plan.Model} scale {plan.Scale} -> {plan.Fps} fps ({plan.Reason})");

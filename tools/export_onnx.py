@@ -10,6 +10,10 @@ Com --flow-only gera rife_v<versao>.onnx_scale0.5.onnx: para antes do warp final
 antes do sigmoid (1), na resolucao da entrada, com a saida chamada lotus_flow_mask. O lotus_interp roda esse grafo em meia
 resolucao e faz o warp e a mistura em resolucao cheia num kernel CUDA, direto no YUV (4K).
 
+Sem --flow-only o grafo tambem faz a "mascara de artefato" que o SVP faz: onde o fluxo nao e confiavel (corte de cena, fogo, carro
+em alta velocidade) as duas imagens warpadas discordam, e ali sai o quadro original mais proximo em vez do quadro inventado
+(mancha de outra cena). --no-fallback gera o grafo puro, que o check_export_onnx.py compara com o RIFE original.
+
 Os pesos sao os oficiais do hzwer (MIT), conferidos por SHA-256. A arquitetura segue Practical-RIFE (hzwer, MIT) e
 vs-rife (HolyWu, MIT); os warps de imagem e de features que usam o mesmo fluxo viram um GridSample so (batch 2).
 """
@@ -40,6 +44,12 @@ MODELS = {
         "https://huggingface.co/anon0077/RIFE-Models/resolve/main/RIFE_v4.25.lite.zip",  # zip original do autor
     ),
 }
+
+
+# Mascara de artefato (medida em 959 pares de uma cena de tiroteio, 24 fps): erro = |warp0 - warp1| medio
+# nos canais. Quadros calmos ficam abaixo de 0,05 (media do quadro); cortes de cena ficam acima de 0,16.
+PIX_LO, PIX_HI = 0.06, 0.14  # erro local (media 9x9): 0,06 ainda e RIFE puro, 0,14 ja e so o quadro original
+GLOBAL_LO, GLOBAL_HI = 0.07, 0.14  # erro medio do quadro: acima disso (corte) o quadro inteiro e o original
 
 
 def conv(i, o, k=3, s=1, p=1):
@@ -104,8 +114,9 @@ class IFBlock(nn.Module):
 class IFNet(nn.Module):
     """Os nomes dos submodulos sao os do flownet.pkl (block0..4, encode)."""
 
-    def __init__(self, channels, scales, flow_only):
+    def __init__(self, channels, scales, flow_only, fallback=True):
         super().__init__()
+        self.fallback = fallback
         self.block0 = IFBlock(7 + 8, channels[0])
         for i, c in enumerate(channels[1:], 1):
             setattr(self, f"block{i}", IFBlock(8 + 4 + 8 + 8, c))
@@ -137,7 +148,16 @@ class IFNet(nn.Module):
             return torch.cat((flow, mask), 1)
         w0, w1 = warp(img, flow).split(1, 0)
         m = torch.sigmoid(mask)
-        return w0 * m + w1 * (1 - m)
+        rife = w0 * m + w1 * (1 - m)
+        if not self.fallback:
+            return rife
+        err = (w0 - w1).abs().mean(1, keepdim=True)
+        local = F.avg_pool2d(err, 9, 1, 4, count_include_pad=False)
+        whole = err.mean((2, 3), keepdim=True)
+        conf = ((PIX_HI - local) * (1 / (PIX_HI - PIX_LO))).clamp(0, 1) * ((GLOBAL_HI - whole) * (1 / (GLOBAL_HI - GLOBAL_LO))).clamp(0, 1)
+        r = ((t - 0.49) * 100).clamp(0, 1)  # t >= 0,5: o quadro 1 e o mais proximo
+        near = img0 + (img1 - img0) * r
+        return near + (rife - near) * conf
 
 
 def permute_inputs(net):
@@ -175,10 +195,11 @@ def main():
     ap.add_argument("-o", "--out", type=Path, default=Path("."))
     ap.add_argument("--weights", type=Path, help="flownet.pkl ja baixado (confere o SHA-256 do mesmo jeito)")
     ap.add_argument("--flow-only", action="store_true", help="variante de 4K: saida lotus_flow_mask")
+    ap.add_argument("--no-fallback", action="store_true", help="sem a mascara de artefato (para o check_export_onnx.py)")
     a = ap.parse_args()
 
     channels, scales, _, _ = MODELS[a.model]
-    net = IFNet(channels, scales, a.flow_only).eval()
+    net = IFNet(channels, scales, a.flow_only, not a.no_fallback).eval()
     sd = load_weights(a.model, a.weights)
     missing, unexpected = net.load_state_dict(sd, strict=False)
     unexpected = [k for k in unexpected if not k.startswith(("teacher.", "caltime.", "contextnet.", "unet."))]
