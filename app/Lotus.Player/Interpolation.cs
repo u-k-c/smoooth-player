@@ -166,6 +166,7 @@ public sealed class Interpolation
         double cap = SynthCapacity(width, height) * (half ? HalfGain : 1);
 
         IEnumerable<int> candidates;
+        HashSet<int> cleanSet = [];
         // 4K: o RIFE em meia resolucao aguenta 2x (48 fps); 2,5x e 3x (60/72) perdem quadros e o video fica travado, mesmo com o fps fixo
         // ponytail: teto fixo ate o caminho de 4K ganhar folga (issue #20)
         if (s.InterpTargetFps > 0) candidates = [half ? Math.Min(s.InterpTargetFps, (int)Math.Round(srcFps * 2)) : s.InterpTargetFps];
@@ -180,24 +181,36 @@ public sealed class Interpolation
             if (s.InterpPreset == Presets.Economy) clean = clean.OrderBy(t => t);
             // acima de 200 Hz o mpv sincroniza pelo audio (MainWindow.UseRife) e qualquer fps cai certo no vsync
             int[] extra = displayFps > 200 ? [72, 60, 48] : [60, 48];
+            cleanSet = [.. clean];
             candidates = clean.Concat(extra.Where(t => t <= displayFps + 1 && t <= max)).Distinct();
             if (displayFps > 200 && s.InterpPreset != Presets.Economy) candidates = candidates.OrderByDescending(t => t);
         }
-        // o 4.25 completo erra bem menos que o lite em movimento rapido com objeto na frente (borroes no lugar
-        // de manchas): Equilibrado usa ele quando cabe no fps escolhido; Qualidade baixa o fps para caber
+        // o 4.25 completo erra bem menos que o lite em movimento rapido com objeto na frente (rasgos de silhueta, medido
+        // em quadros reais): Qualidade baixa o fps ate caber nele. Equilibrado tambem o usa a 2x (24 -> 48) quando o
+        // fps cai limpo no monitor, em vez do lite a 3x (2026-12-06: 48 fps mais limpo que 72 com artefato)
         bool canHeavy = autoModel && !half && s.InterpPreset != Presets.Economy;
-        bool[] passes = canHeavy && s.InterpPreset == Presets.Quality ? [true, false] : [false];
+        bool quality = s.InterpPreset == Presets.Quality;
         var list = candidates.ToList();
-        foreach (bool heavyOnly in passes)
+        // heavyOnly: so o 4.25; twoX: so fps ate 2x que caem limpos no monitor
+        InterpPlan? Search(bool heavyOnly, bool twoX)
+        {
             foreach (var fps in list)
             {
                 if (fps < srcFps * 1.5) continue;  // ganho pequeno demais
+                if (twoX && s.InterpTargetFps == 0 && (fps > srcFps * 2 + 0.5 || !(displayFps > 200 || cleanSet.Contains(fps)))) continue;
                 double need = SynthNeeded(srcFps, fps) * Headroom;
                 bool heavy = canHeavy && cap * HeavyCost >= need;
                 if (heavyOnly && !heavy && s.InterpTargetFps == 0) continue;
                 if (cap < need && s.InterpTargetFps == 0) continue;
                 return new(true, heavy ? "4.25" : model, scale, fps, $"{width}x{height} {srcFps:0.###} → {fps} fps em {displayFps:0} Hz");
             }
+            return null;
+        }
+        if (canHeavy && quality && Search(true, false) is { } qp) return qp;
+        var first = Search(false, false);
+        // Equilibrado: se o lite escolhido (3x) nao deixa o 4.25 caber, o 4.25 a 2x
+        if (canHeavy && !quality && first is { Model: not "4.25" } && Search(true, true) is { } h2) return h2;
+        if (first is { } f) return f;
         return new(false, "", 0, 0, "a GPU não dá conta desta resolução");
     }
 
@@ -210,7 +223,7 @@ public sealed class Interpolation
             if (p.On != on || (on && (p.Fps != fps || p.Scale != scale)))
                 throw new Exception($"Planner: esperado on={on} fps={fps} scale={scale}, veio {p}");
         }
-        Expect(Plan(s, 23.976, 1920, 1080, 144), true, 72);           // 144 Hz: 3x, cadencia limpa
+        Expect(Plan(s, 23.976, 1920, 1080, 144), true, 48);           // 144 Hz: 3 vsyncs por quadro, 4.25 a 2x (o lite a 3x nao e mais o padrao)
         Expect(Plan(s, 23.976, 1920, 1080, 60), true, 60);            // 60 Hz: 2.5x
         Expect(Plan(s, 23.976, 1920, 1080, 120), true, 60);           // 120 Hz: 5x nao cabe, 60 encaixa (2x)
         Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: meia escala; 60 (2.5x) gera 48/s, nao cabe
@@ -225,10 +238,11 @@ public sealed class Interpolation
         Expect(Plan(s, 59.94, 1920, 1080, 144), false, 0);            // ja e fluido
         Expect(Plan(s, 23.976, 1280, 720, 144), true, 72);            // 720p sobra GPU, mas no maximo 3x
         Expect(Plan(s, 24, 1280, 720, 300), true, 72);                // 300 Hz: nao 100 (4,2x)
-        Expect(Plan(s, 23.976, 1920, 1080, 300), true, 72);           // 300 Hz: 3x pelo relogio do audio
+        Expect(Plan(s, 23.976, 1920, 1080, 300), true, 48);           // 300 Hz: 48 fps com o 4.25
         var eco = new Settings { InterpPreset = Presets.Economy };
         Expect(Plan(eco, 23.976, 1920, 1080, 144), true, 48);         // Economia: 2x
-        if (Plan(s, 23.976, 1920, 1080, 144).Model != DefaultModel) throw new Exception("Equilibrado: 1080p 72 fps nao cabe no 4.25");
+        if (Plan(s, 23.976, 1920, 1080, 144) is not { Model: "4.25", Fps: 48 }) throw new Exception("Equilibrado: 1080p 72 fps nao cabe no 4.25, ai 4.25 a 48");
+        if (Plan(s, 23.976, 1920, 1080, 60) is not { Model: DefaultModel, Fps: 60 }) throw new Exception("Equilibrado: 60 Hz fica em 60 fps (48 nao cai limpo)");
         if (Plan(s, 24, 1280, 720, 300) is not { Model: "4.25", Fps: 72 }) throw new Exception("Equilibrado: 720p 72 fps cabe no 4.25");
         var q = new Settings { InterpPreset = Presets.Quality };
         if (Plan(q, 23.976, 1920, 1080, 144) is not { Model: "4.25", Fps: 48 }) throw new Exception("Qualidade: 1080p devia baixar para 48 no 4.25");
