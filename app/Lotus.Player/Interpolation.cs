@@ -166,7 +166,9 @@ public sealed class Interpolation
         double cap = SynthCapacity(width, height) * (half ? HalfGain : 1);
 
         IEnumerable<int> candidates;
-        if (s.InterpTargetFps > 0) candidates = [s.InterpTargetFps];
+        // 4K: o RIFE em meia resolucao aguenta 2x (48 fps); 2,5x e 3x (60/72) perdem quadros e o video fica travado, mesmo com o fps fixo
+        // ponytail: teto fixo ate o caminho de 4K ganhar folga (issue #20)
+        if (s.InterpTargetFps > 0) candidates = [half ? Math.Min(s.InterpTargetFps, (int)Math.Round(srcFps * 2)) : s.InterpTargetFps];
         else
         {
             // ate 3x: acima disso quase todo quadro e inventado e os artefatos do RIFE aparecem
@@ -214,6 +216,8 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: meia escala; 60 (2.5x) gera 48/s, nao cabe
         Expect(Plan(s, 23.976, 3840, 2160, 144), true, 48, 0.5);      // 144 Hz: 72 nao cabe, 48 encaixa (3 vsyncs)
         Expect(Plan(s, 23.976, 2560, 1440, 60), true, 48);            // 1440p ainda no modelo cheio
+        Expect(Plan(new Settings { InterpTargetFps = 60 }, 23.976, 3840, 2160, 60), true, 48, 0.5);  // 4K: fps fixo acima de 2x sobe so ate 2x
+        Expect(Plan(new Settings { InterpTargetFps = 72 }, 23.976, 1920, 1080, 144), true, 72);
         if (Plan(new Settings { InterpPreset = Presets.Quality, InterpModel = "4.25" }, 23.976, 3840, 2160, 60).Model != DefaultModel)
             throw new Exception("4K so tem meia escala do modelo padrao");
         if (Plan(new Settings { InterpModel = "4.6" }, 23.976, 1920, 1080, 60).Model != DefaultModel)

@@ -25,6 +25,9 @@ public partial class MainWindow : Window
     private Native.POINT _lastCursor;
     private DateTime _lastMove = DateTime.UtcNow;
     private DateTime _lastPreviewSeek;
+    private readonly System.Diagnostics.Stopwatch _seekClock = new();  // so no teste de pulos (LOTUS_AUTOTEST_SEEKS)
+    private string _seekCmd = "";
+    private int _seekStep;
     private WindowState _restoreState;
     private DateTime? _autotestStart;
     private double _startupMs;
@@ -86,6 +89,24 @@ public partial class MainWindow : Window
                 _startupMs = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds;
             }
         };
+        // O pulo exato faz o mpv decodificar desde o keyframe e passar cada quadro pelo filtro so para descarta-lo no alvo:
+        // com o RIFE ligado isso eram 0,4 a 0,8 s de inferencia jogada fora. Sem ele nesse trecho o pulo volta a ser imediato.
+        int seekGen = 0;
+        _mpv.SeekStarted += () => { Interlocked.Increment(ref seekGen); if (_plan is not null) _interp.AbOn = false; };
+        _mpv.PlaybackRestart += () =>
+        {
+            if (_plan is null) return;
+            int gen = seekGen;
+            Task.Delay(150).ContinueWith(_ =>  // os quadros ja pedidos ao filtro saem sem RIFE: espera eles passarem
+            {
+                if (gen == seekGen && _plan is not null) _interp.AbOn = _settings.InterpolationEnabled && !_gov.Paused;
+            });
+        };
+        if (Environment.GetEnvironmentVariable("LOTUS_AUTOTEST_SEEKS") is not null)
+        {
+            _mpv.SeekStarted += () => _seekClock.Restart();
+            _mpv.PlaybackRestart += () => LotusCore.Log(LotusCore.Level.Info, $"seek '{_seekCmd}': video e audio prontos em {_seekClock.ElapsedMilliseconds} ms; time-pos {_mpv.GetDouble("time-pos"):F2}");
+        }
         _mpv.EndFile += reason => { if (reason == 4) Toast("Não foi possível abrir o arquivo"); };
         _tick.Start();
         if (_args.AutotestSeconds > 0)
@@ -329,6 +350,17 @@ public partial class MainWindow : Window
                 LotusCore.Log(LotusCore.Level.Debug, $"autotest t={el:F1} avsync={_mpv.GetDouble("avsync"):F3} " +
                     $"delayed={_mpv.GetLong("vo-delayed-frame-count")} drop={_mpv.GetLong("frame-drop-count")} ab={_interp.AbOn} dfps={_mpv.GetDouble("display-fps"):F1} " +
                     $"speed={_mpv.GetDouble("audio-speed-correction"):F4} ws={Environment.WorkingSet / 1048576}MB");
+            if (Environment.GetEnvironmentVariable("LOTUS_AUTOTEST_SEEKS") is not null)
+            {
+                string[] cmds = Environment.GetEnvironmentVariable("LOTUS_AUTOTEST_SEEKS") is { Length: > 1 } custom ? custom.Split(';') : ["seek 5", "seek -5", "seek 5", "seek 30", "seek -30", "seek 5 relative+exact", "seek -5 relative+exact", "seek 120 absolute"];
+                if (_seekStep < cmds.Length && el > 6 + (double.TryParse(Environment.GetEnvironmentVariable("LOTUS_AUTOTEST_SEEKGAP"), System.Globalization.CultureInfo.InvariantCulture, out var gap) ? gap : 4) * _seekStep)
+                {
+                    _seekCmd = cmds[_seekStep++];
+                    _seekClock.Restart();
+                    LotusCore.Log(LotusCore.Level.Info, $"seek '{_seekCmd}' enviado; avsync antes {_mpv.GetDouble("avsync"):F3}; time-pos {_mpv.GetDouble("time-pos"):F2}");
+                    _mpv.Command(_seekCmd.Split(' '));
+                }
+            }
             if (el >= _args.AutotestSeconds) FinishAutotest();
         }
     }
@@ -396,8 +428,8 @@ public partial class MainWindow : Window
     private void WireBar()
     {
         _bar.PlayPause += () => _mpv?.Command("cycle", "pause");
-        _bar.Back += () => _mpv?.Command("seek", "-10");
-        _bar.Forward += () => _mpv?.Command("seek", "30");
+        _bar.Back += () => _mpv?.Command("seek", "-5", "exact");
+        _bar.Forward += () => _mpv?.Command("seek", "5", "exact");
         _bar.ToggleMute += () => _mpv?.Command("cycle", "mute");
         _bar.ToggleFullscreen += () => SetFullscreen(!_fullscreen);
         _bar.CycleSub += () => _mpv?.Command("cycle", "sub");

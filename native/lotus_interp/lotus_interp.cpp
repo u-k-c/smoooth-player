@@ -26,6 +26,8 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <thread>
+#include <chrono>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -163,6 +165,7 @@ struct Interp
     std::vector<char*> pinFree;  // buffers pinned para a volta GPU -> CPU: a DMA roda a toda velocidade e a stream sai logo
     HANDLE abMap = nullptr;
     const volatile uint8_t* ab = nullptr;
+    std::string key;  // identifica o que foi alocado no Init (ver TakeParked)
 
     ~Interp()
     {
@@ -436,11 +439,52 @@ const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameDat
     return dst;
 }
 
+// O mpv destroi e recria o script VapourSynth a cada seek (vf_vapoursynth: reset -> destroy_vs). Reabrir o engine
+// (ler o ONNX, desserializar o plano, alocar VRAM) custava ~1 s por pulo. Entao o Free nao destroi: estaciona o Interp
+// pronto, e o proximo Create com a mesma chave o pega de volta. So um fica estacionado, e some se ninguem o pedir.
+std::mutex g_parkMu;
+Interp* g_parked = nullptr;  // vazado de proposito: sem destrutor no fim do processo, com o CUDA ja derrubado
+uint64_t g_parkGen = 0;
+
+std::unique_ptr<Interp> TakeParked(const std::string& key)
+{
+    std::lock_guard lk(g_parkMu);
+    if (!g_parked || g_parked->key != key) return nullptr;
+    g_parkGen++;
+    std::unique_ptr<Interp> p(g_parked);
+    g_parked = nullptr;
+    return p;
+}
+
 void VS_CC Free(void* instance, VSCore*, const VSAPI* vsapi)
 {
-    auto* d = static_cast<Interp*>(instance);
+    std::unique_ptr<Interp> d(static_cast<Interp*>(instance));
     vsapi->freeNode(d->node);
-    delete d;
+    d->node = nullptr;
+    if (d->ab) UnmapViewOfFile((LPCVOID)d->ab);
+    if (d->abMap) CloseHandle(d->abMap);
+    d->ab = nullptr;
+    d->abMap = nullptr;
+    d->log.vsapi = nullptr;
+    d->log.core = nullptr;
+    for (auto& s : d->slots)
+        if (s.stream) cudaStreamSynchronize(s.stream);
+
+    std::unique_ptr<Interp> old;
+    uint64_t gen;
+    {
+        std::lock_guard lk(g_parkMu);
+        old.reset(g_parked);
+        g_parked = d.release();
+        gen = ++g_parkGen;
+    }
+    old.reset();  // a chave era outra: libera a VRAM dele
+    std::thread([gen] {
+        std::this_thread::sleep_for(std::chrono::seconds(45));
+        std::unique_ptr<Interp> stale;
+        std::lock_guard lk(g_parkMu);
+        if (g_parked && g_parkGen == gen) { stale.reset(g_parked); g_parked = nullptr; }
+    }).detach();
 }
 
 // Compila o engine a partir do ONNX (minutos, so na primeira vez por resolucao/GPU).
@@ -672,7 +716,35 @@ void VS_CC Create(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI*
         if (d->abMap) d->ab = static_cast<const volatile uint8_t*>(MapViewOfFile(d->abMap, FILE_MAP_READ, 0, 0, 1));
     }
 
-    if (auto e = Init(*d, vsapi->mapGetData(in, "onnx", 0, nullptr), engineDir, dlls, streams, lean != 0); !e.empty())
+    // mesmo modelo, tamanho e formato do Interp estacionado pelo Free (seek do mpv): reaproveita engine e buffers
+    std::string onnxPath = vsapi->mapGetData(in, "onnx", 0, nullptr);
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    GetFileAttributesExW(Wide(onnxPath).c_str(), GetFileExInfoStandard, &fa);
+    d->key = onnxPath + "|" + std::to_string(fa.ftLastWriteTime.dwLowDateTime) + "|" + std::to_string(fa.nFileSizeLow) + "|" +
+             std::to_string(d->w) + "x" + std::to_string(d->h) + "|" + std::to_string(d->vw) + "x" + std::to_string(d->vh) + "|" +
+             std::to_string(d->bits) + "|" + (d->yuv ? "yuv" : "rgb") + "|" + std::to_string(streams) + "|" + std::to_string(lean);
+    if (auto old = TakeParked(d->key))
+    {
+        old->node = d->node;
+        old->ab = d->ab;
+        old->abMap = d->abMap;
+        old->kr = d->kr;
+        old->kb = d->kb;
+        old->num = d->num;
+        old->den = d->den;
+        old->srcFrames = d->srcFrames;
+        old->log.vsapi = vsapi;
+        old->log.core = core;
+        old->tick = 0;
+        old->idle.clear();
+        for (int i = 0; i < (int)old->slots.size(); i++) old->idle.push_back(i);
+        for (auto& e : old->cache) { e.idx = -1; e.refs = 0; e.loading = false; e.used = 0; }
+        d->node = nullptr;
+        d->ab = nullptr;
+        d->abMap = nullptr;
+        d = std::move(old);
+    }
+    else if (auto e = Init(*d, onnxPath, engineDir, dlls, streams, lean != 0); !e.empty())
         return fail(e);
 
     d->vi = *vi;
@@ -693,6 +765,9 @@ void VS_CC Create(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI*
 
 VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* vspapi)
 {
+    // o mpv recria o script a cada seek e o VS descarrega a DLL junto: sem isso o Interp estacionado (g_parked) morreria
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&VapourSynthPluginInit2, &self);
     vspapi->configPlugin("com.lotus.interp", "lotus", "Lotus RIFE (TensorRT)", VS_MAKE_VERSION(1, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction("RIFE",
                              "clip:vnode;onnx:data;multi_num:int;multi_den:int:opt;streams:int:opt;"
