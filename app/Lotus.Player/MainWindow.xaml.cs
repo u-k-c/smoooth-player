@@ -92,7 +92,7 @@ public partial class MainWindow : Window
         // O pulo exato faz o mpv decodificar desde o keyframe e passar cada quadro pelo filtro so para descarta-lo no alvo:
         // com o RIFE ligado isso eram 0,4 a 0,8 s de inferencia jogada fora. Sem ele nesse trecho o pulo volta a ser imediato.
         int seekGen = 0;
-        _mpv.SeekStarted += () => { Interlocked.Increment(ref seekGen); if (_plan is not null) _interp.AbOn = false; };
+        _mpv.SeekStarted += () => { Interlocked.Increment(ref seekGen); _govGraceUntil = Environment.TickCount64 + 5000; if (_plan is not null) _interp.AbOn = false; };
         _mpv.PlaybackRestart += () =>
         {
             if (_plan is null) return;
@@ -185,6 +185,10 @@ public partial class MainWindow : Window
             ? Interpolation.Plan(_settings, _mpv.GetDouble("container-fps"), (int)_mpv.GetLong("width"),
                 (int)_mpv.GetLong("height"), _mpv.GetDouble("display-fps"))
             : null;
+        var file = _mpv.GetString("path") ?? "";
+        if (file != _capFile) { _capFile = file; _fpsCap = null; _capRetryMs = 120_000; }  // outro video: recomeca do fps cheio
+        if (plan is { On: true } && _fpsCap is { } cap && plan.Fps > cap)
+            plan = plan with { Fps = cap, Reason = plan.Reason + $"; reduzido para {cap} fps (GPU ocupada)" };
         // na bateria o RIFE drena a carga em minutos; so liga se o usuario fixou um fps
         if (plan is { On: true } && _settings.InterpTargetFps == 0 && HwProbe.OnBattery())
             plan = plan with { On = false, Reason = "notebook na bateria" };
@@ -252,6 +256,7 @@ public partial class MainWindow : Window
         if (double.IsFinite(vf) && double.IsFinite(src) && vf > src * 1.3)
         {
             _interpLive = true;
+            _govGraceUntil = Environment.TickCount64 + 8000;
             var dt = (DateTime.UtcNow - _interpSince).TotalSeconds;
             LotusCore.Log(LotusCore.Level.Info, $"interpolacao ativa: {vf:0.00} fps apos {dt:0.0} s");
             _mpv.ShowText($"Interpolação ativa · {vf:0.##} fps", 1500);
@@ -301,15 +306,55 @@ public partial class MainWindow : Window
         return string.Join("\n", lines);
     }
 
-    /// <summary>Pausa o RIFE quando outro programa toma a GPU e a reproducao comeca a perder quadros.</summary>
+    private long _govGraceUntil;  // TickCount64
+
+    /// <summary>Reduz o fps e depois pausa o RIFE quando outro programa toma a GPU e a reproducao comeca a perder quadros.</summary>
     private void Govern()
     {
         if (_plan is null || !_interpLive || !_settings.InterpolationEnabled || _paused || _mpv is null) return;
+        // carga da abertura e de um pulo (decodificar ate o alvo, o motor acordando) nao e falta de GPU: o Governor
+        // pausava o RIFE sem motivo logo nos primeiros segundos
+        if (Environment.TickCount64 < _govGraceUntil)
+        {
+            _gov.Rebase(Environment.TickCount64 / 1000.0, _mpv.Latest("frame-drop-count"));
+            return;
+        }
+        // GPU liberou: depois de um tempo sem problemas tenta de novo o fps cheio (o tempo dobra a cada recaida)
+        if (_fpsCap is not null && Environment.TickCount64 - _capSince > _capRetryMs)
+        {
+            LotusCore.Log(LotusCore.Level.Info, "governor: tentando o fps cheio de novo");
+            _fpsCap = null;
+            ApplyInterpolation(userToggled: false);
+            return;
+        }
         if (_gov.Update(Environment.TickCount64 / 1000.0, _mpv.Latest("frame-drop-count")) is not { } on) return;
+        if (!on && StepDown()) return;
         _interp.AbOn = on;
         LotusCore.Log(LotusCore.Level.Warn, on ? "governor: tentando o RIFE de novo" : "governor: GPU sem folga, RIFE pausado");
         if (!on) _mpv.ShowText("GPU ocupada: interpolação pausada", 2500);
         _bar.SetInterp(true, on, _plan.Fps, busy: !on);
+    }
+
+    private int? _fpsCap;
+    private long _capSince, _capRetryMs = 120_000;
+    private string _capFile = "";
+
+    /// <summary>
+    /// GPU sem folga: antes de pausar o RIFE (voltar a 24 fps e tudo "travar"), cai para 2x (24 -> 48), que gasta metade
+    /// da GPU. O filtro reinicia em ~0,1 s porque o engine fica guardado no plugin. Devolve false se ja esta no minimo.
+    /// </summary>
+    private bool StepDown()
+    {
+        double src = _mpv!.GetDouble("container-fps");
+        int floor = (int)Math.Round(src * 2);
+        if (_plan is not { } p || !double.IsFinite(src) || p.Fps <= floor) return false;
+        _capRetryMs = _fpsCap is null ? _capRetryMs : Math.Min(_capRetryMs * 2, 960_000);  // recaida: espera mais
+        _fpsCap = floor;
+        _capSince = Environment.TickCount64;
+        LotusCore.Log(LotusCore.Level.Warn, $"governor: GPU sem folga, interpolacao reduzida de {p.Fps} para {floor} fps");
+        ApplyInterpolation(userToggled: false);
+        _mpv.ShowText($"GPU ocupada: interpolação reduzida para {floor} fps", 2500);
+        return true;
     }
 
     private long _ticks;

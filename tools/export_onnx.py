@@ -154,10 +154,14 @@ class IFNet(nn.Module):
         err = (w0 - w1).abs().mean(1, keepdim=True)
         local = F.avg_pool2d(err, 9, 1, 4, count_include_pad=False)
         whole = err.mean((2, 3), keepdim=True)
-        conf = ((PIX_HI - local) * (1 / (PIX_HI - PIX_LO))).clamp(0, 1) * ((GLOBAL_HI - whole) * (1 / (GLOBAL_HI - GLOBAL_LO))).clamp(0, 1)
+        conf = ((PIX_HI - local) * (1 / (PIX_HI - PIX_LO))).clamp(0, 1)
+        cut = ((GLOBAL_HI - whole) * (1 / (GLOBAL_HI - GLOBAL_LO))).clamp(0, 1)  # 0 = corte de cena
         r = ((t - 0.49) * 100).clamp(0, 1)  # t >= 0,5: o quadro 1 e o mais proximo
         near = img0 + (img1 - img0) * r
-        return near + (rife - near) * conf
+        # onde so o fluxo falhou (movimento rapido) a mistura dos dois quadros move o objeto como borrao de movimento, sem
+        # tranco; no corte a mistura seria uma dissolucao, ai fica o quadro mais proximo
+        base = near + (img0 + (img1 - img0) * t - near) * cut
+        return base + (rife - base) * (conf * cut)
 
 
 def permute_inputs(net):

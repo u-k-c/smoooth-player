@@ -17,6 +17,13 @@ public sealed class Governor
 
     public bool Paused => _pausedUntil >= 0;
 
+    /// <summary>Periodo de carencia (abertura do filtro, pulo): as perdas daqui nao contam, mas o contador segue de onde esta.</summary>
+    public void Rebase(double t, double drops)
+    {
+        if (!double.IsFinite(drops)) return;
+        (_lastDrops, _lastT, _bad) = (drops, t, 0);
+    }
+
     public void Reset()
     {
         _lastDrops = double.NaN;
@@ -80,5 +87,8 @@ public sealed class Governor
         Expect(Step(30) == false, "nao pausou apos periodo estavel");
         for (int i = 0; i < 9; i++) Step(0);
         Expect(Step(0) == true, "backoff nao voltou a 10 s depois de estavel");
+        g.Rebase(t, drops + 500);  // carencia: 500 perdas num pulo nao contam
+        drops += 500;
+        Expect(Step(0) is null && Step(0) is null && Step(0) is null, "contou perdas da carencia");
     }
 }
