@@ -74,6 +74,9 @@ public partial class MainWindow : Window
         _mpv = new MpvPlayer(Video.Handle, _settings, Dispatcher);
         _mpv.PropertyChanged += OnProperty;
         _mpv.ClientMessage += OnClientMessage;
+        // com o filtro ja na cadeia antes do primeiro quadro o video comeca direto interpolado. Posto depois, ele parava ~1 s
+        // logo apos comecar (o mpv refaz o decoder e o VapourSynth carrega o engine), com engasgo no audio
+        _mpv.Preloaded += () => ApplyInterpolation(userToggled: false, preload: true);
         _mpv.FileLoaded += () =>
         {
             Benchmarker.Cancel();
@@ -202,13 +205,12 @@ public partial class MainWindow : Window
         _bar.SetInterp(_settings.InterpolationEnabled, _interpLive, null);
     }
 
-    private void ApplyInterpolation(bool userToggled)
+    private void ApplyInterpolation(bool userToggled, bool preload = false)
     {
-        if (_mpv is null || _idle) return;
-        _warmToken++;  // cancela um preparo de engine pendente (outro video ou outra configuracao)
+        if (_mpv is null || (_idle && !preload)) return;  // no gancho o aviso de "saiu do ocioso" ainda nao chegou
+        var (srcFps, w, h) = VideoInfo(preload);
         var plan = _settings.InterpolationEnabled && _interp.Available
-            ? Interpolation.Plan(_settings, _mpv.GetDouble("container-fps"), (int)_mpv.GetLong("width"),
-                (int)_mpv.GetLong("height"), _matchedHz is null ? _mpv.GetDouble("display-fps") : _desktopHz)  // o plano olha o Hz do desktop
+            ? Interpolation.Plan(_settings, srcFps, w, h, _matchedHz is null ? DisplayHz() : _desktopHz)  // o plano olha o Hz do desktop
             : null;
         var file = _mpv.GetString("path") ?? "";
         if (file != _capFile) { _capFile = file; _fpsCap = null; _capRetryMs = 120_000; }  // outro video: recomeca do fps cheio
@@ -217,6 +219,15 @@ public partial class MainWindow : Window
         // na bateria o RIFE drena a carga em minutos; so liga se o usuario fixou um fps
         if (plan is { On: true } && _settings.InterpTargetFps == 0 && HwProbe.OnBattery())
             plan = plan with { On = false, Reason = "notebook na bateria" };
+
+        if (!userToggled && _plan is not null && plan == _plan) return;  // ja esta no ar (posto antes do primeiro quadro)
+        // antes do primeiro quadro so entra o que nao precisa compilar; o resto fica para depois de o video abrir
+        if (preload && (plan is not { On: true } || _interp.NeedsWarm(plan, w, h)))
+        {
+            UseRife(false);  // o decoder ja nasce como o video vai tocar (o anterior podia estar com o filtro)
+            return;
+        }
+        _warmToken++;  // cancela um preparo de engine pendente (outro video ou outra configuracao)
 
         if (_plan is not null) _mpv.Command("vf", "remove", Interpolation.FilterLabel);
         _plan = null;
@@ -233,8 +244,7 @@ public partial class MainWindow : Window
         }
 
         var vf = _interp.Filter(plan);  // grava o interp.json que o preparo do engine tambem le
-        int w = (int)_mpv.GetLong("width"), h = (int)_mpv.GetLong("height");
-        if (!_interp.NeedsWarm(plan, w, h)) { StartFilter(plan, vf); return; }
+        if (!_interp.NeedsWarm(plan, w, h)) { StartFilter(plan, vf, preload); return; }
 
         // engine novo: compila fora do mpv, que segue tocando o video normal (no filtro travava a janela por ~1 min)
         int token = ++_warmToken;
@@ -244,24 +254,49 @@ public partial class MainWindow : Window
         _ = _interp.WarmAsync(plan, w, h).ContinueWith(t => Dispatcher.BeginInvoke(() =>
         {
             if (token != _warmToken || _plan is not null || _idle || _mpv is null) return;
-            if (t.IsCompletedSuccessfully && t.Result) { StartFilter(plan, vf); return; }
+            if (t.IsCompletedSuccessfully && t.Result)
+            {
+                StartFilter(plan, vf);
+                _announce = true;  // tira da tela o aviso de preparo
+                return;
+            }
             Toast("A interpolação não iniciou. Detalhes no log.");  // no filtro falharia igual, travando a janela
             _bar.SetInterp(_settings.InterpolationEnabled, false, null);
         }));
     }
 
     private int _warmToken;
+    private bool _announce;  // avisar na tela quando a interpolacao entrar (so depois de um preparo demorado)
 
-    private void StartFilter(InterpPlan plan, string vf)
+    private double DisplayHz()
+    {
+        var hz = _mpv!.GetDouble("display-fps");
+        // ao abrir o primeiro video o mpv ainda nao sabe o Hz: pergunta ao Windows
+        return double.IsFinite(hz) ? hz : HwProbe.Display(new WindowInteropHelper(this).Handle)?.Hz ?? double.NaN;
+    }
+
+    /// <summary>fps e tamanho do video. Antes de existir decoder so a lista de faixas sabe.</summary>
+    private (double Fps, int W, int H) VideoInfo(bool preload)
+    {
+        if (!preload) return (_mpv!.GetDouble("container-fps"), (int)_mpv.GetLong("width"), (int)_mpv.GetLong("height"));
+        for (int i = 0; i < _mpv!.GetLong("track-list/count"); i++)
+            if (_mpv.GetString($"track-list/{i}/type") == "video" && _mpv.GetString($"track-list/{i}/albumart") != "yes")
+                return (_mpv.GetDouble($"track-list/{i}/demux-fps"), (int)_mpv.GetLong($"track-list/{i}/demux-w"),
+                    (int)_mpv.GetLong($"track-list/{i}/demux-h"));
+        return (double.NaN, 0, 0);
+    }
+
+    private void StartFilter(InterpPlan plan, string vf, bool preload = false)
     {
         UseRife(true);
         _interp.AbOn = true;
-        _mpv!.Command("vf", "add", vf);
+        _announce = false;
+        if (preload) _mpv!.CommandNow("vf", "add", vf);
+        else _mpv!.Command("vf", "add", vf);
         _plan = plan;
         MatchRefresh();
         _interpSince = DateTime.UtcNow;
         LotusCore.Log(LotusCore.Level.Info, $"interpolacao: RIFE {plan.Model} scale {plan.Scale} -> {plan.Fps} fps ({plan.Reason})");
-        _mpv.ShowText($"Preparando interpolação para {plan.Fps} fps…", 60000);
         _bar.SetInterp(true, false, plan.Fps);
     }
 
@@ -278,7 +313,7 @@ public partial class MainWindow : Window
     }
 
     private void SyncMode(bool rife) =>
-        _mpv!.SetString("video-sync", rife && (_matchedHz ?? _mpv.GetDouble("display-fps")) > 200 ? "audio" : "display-resample");
+        _mpv!.SetString("video-sync", rife && (_matchedHz ?? DisplayHz()) > 200 ? "audio" : "display-resample");
 
     private int? _matchedHz;  // Hz trocado agora (null = desktop)
     private int _desktopHz;
@@ -344,7 +379,7 @@ public partial class MainWindow : Window
             _govGraceUntil = Environment.TickCount64 + 8000;
             var dt = (DateTime.UtcNow - _interpSince).TotalSeconds;
             LotusCore.Log(LotusCore.Level.Info, $"interpolacao ativa: {vf:0.00} fps apos {dt:0.0} s");
-            _mpv.ShowText($"Interpolação ativa · {_plan.Fps} fps", 1500);  // a estimativa do mpv ainda esta subindo aqui
+            if (_announce) _mpv.ShowText($"Interpolação ativa · {_plan.Fps} fps", 1500);  // no resto o botao da barra ja mostra
             _bar.SetInterp(true, true, _plan.Fps);
         }
         else if ((DateTime.UtcNow - _interpSince).TotalSeconds > 180)  // engine TensorRT novo leva ~1 min

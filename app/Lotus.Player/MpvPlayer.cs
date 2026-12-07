@@ -22,6 +22,7 @@ public sealed unsafe class MpvPlayer : IDisposable
     public event Action<string, object?>? PropertyChanged;
     public event Action<string[]>? ClientMessage;
     public event Action? FileLoaded;
+    public event Action? Preloaded;  // arquivo aberto, antes de existir decoder; o mpv espera os ouvintes terminarem
     public event Action? SeekStarted, PlaybackRestart;  // chamados na thread de eventos
     public event Action<int>? EndFile;   // 0 = eof, 2 = parado, 4 = erro (mpv_end_file_reason)
 
@@ -97,6 +98,7 @@ public sealed unsafe class MpvPlayer : IDisposable
         // alta frequencia: so guarda o ultimo valor; a UI le no proprio ritmo, sem travar o nucleo do mpv
         foreach (var name in Sampled) Mpv.ObserveProperty(_h, 1, name, Mpv.FormatDouble);
 
+        Mpv.HookAdd(_h, 0, "on_preloaded", 0);
         BindKeys();
         _events = new Thread(EventLoop) { IsBackground = true, Name = "mpv-events" };
         _events.Start();
@@ -166,6 +168,14 @@ public sealed unsafe class MpvPlayer : IDisposable
                 case Mpv.EventId.PlaybackRestart:  // primeiro quadro e audio prontos depois de abrir ou pular
                     PlaybackRestart?.Invoke();
                     break;
+                case Mpv.EventId.Hook:
+                    ulong hook = ((Mpv.EventHook*)ev->Data)->Id;
+                    _ui.BeginInvoke(() =>
+                    {
+                        try { Preloaded?.Invoke(); }
+                        finally { if (_h != 0) Mpv.HookContinue(_h, hook); }
+                    });
+                    break;
                 case Mpv.EventId.FileLoaded:
                     _ui.BeginInvoke(() => FileLoaded?.Invoke());
                     break;
@@ -187,6 +197,8 @@ public sealed unsafe class MpvPlayer : IDisposable
         Command("loadfile", path, append ? "append-play" : "replace");
     public void AddSubtitle(string path) => Command("sub-add", path, "select");
     public void Command(params string[] args) => Mpv.Command(_h, true, args);
+    /// <summary>So volta depois de o comando valer (usado no gancho de abertura, antes de o mpv seguir).</summary>
+    public void CommandNow(params string[] args) => Mpv.Command(_h, false, args);
     public void Keypress(string key) => Mpv.Command(_h, true, "keypress", key);
     public void ShowText(string text, int ms = 900) => Command("show-text", text, ms.ToString());
 

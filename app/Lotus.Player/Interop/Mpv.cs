@@ -12,7 +12,7 @@ internal static unsafe partial class Mpv
     public enum EventId
     {
         None = 0, Shutdown = 1, LogMessage = 2, StartFile = 6, EndFile = 7, FileLoaded = 8,
-        Idle = 11, ClientMessage = 16, VideoReconfig = 17, Seek = 20, PlaybackRestart = 21, PropertyChange = 22,
+        Idle = 11, ClientMessage = 16, VideoReconfig = 17, Seek = 20, PlaybackRestart = 21, PropertyChange = 22, Hook = 25,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -26,6 +26,14 @@ internal static unsafe partial class Mpv
 
     [StructLayout(LayoutKind.Sequential)]
     public struct EventClientMessage { public int NumArgs; public nint Args; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct EventHook { public nint Name; public ulong Id; }
+
+    [LibraryImport(Lib, EntryPoint = "mpv_hook_add", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int HookAdd(nint h, ulong userdata, string name, int priority);
+
+    [LibraryImport(Lib, EntryPoint = "mpv_hook_continue")] public static partial int HookContinue(nint h, ulong id);
 
     [LibraryImport(Lib, EntryPoint = "mpv_create")] public static partial nint Create();
     [LibraryImport(Lib, EntryPoint = "mpv_initialize")] public static partial int Initialize(nint h);
