@@ -152,7 +152,7 @@ struct Interp
     int vw = 0, vh = 0, bits = 8, bytes = 1;  // tamanho e amostra do video
     float kr = 0.2126f, kb = 0.0722f;
     CUmodule mod = nullptr;
-    CUfunction toRgb = nullptr, toYuv = nullptr, warp = nullptr, warpErr = nullptr;
+    CUfunction toRgb = nullptr, toYuv = nullptr, warp = nullptr, warpErr = nullptr, barFix = nullptr;
     int64_t num = 2, den = 1;  // multiplicador num/den
     Logger log;
     IRuntime* runtime = nullptr;
@@ -238,6 +238,14 @@ struct Interp
         float r = kr, k = kb;
         void* args[] = {&src, &W, &H, &Y, &U, &V, &sy, &suv, &ww, &hh, &b, &r, &k};
         return cuLaunchKernel(toYuv, (Cw() + 15) / 16, (Ch() + 15) / 16, 1, 16, 16, 1, 0, (CUstream)st, args, nullptr);
+    }
+
+    CUresult BarFix(const char* aDev, const char* bDev, char* oDev, float t, cudaStream_t st) const
+    {
+        CUdeviceptr A = (CUdeviceptr)aDev, B = (CUdeviceptr)bDev, O = (CUdeviceptr)oDev;
+        int ww = vw, hh = vh, b = bits;
+        void* args[] = {&A, &B, &O, &ww, &hh, &b, &t};
+        return cuLaunchKernel(barFix, (vw + 127) / 128, 1, 1, 128, 1, 1, 0, (CUstream)st, args, nullptr);
     }
 
     // Devolve o quadro idx na GPU (sobe se ainda nao esta). Quem chama espera Src::ready na propria stream e solta com Release.
@@ -345,6 +353,7 @@ struct Interp
         {
             char* o = s.yuv;
             ok = ok && (half ? Warp(sa->dev, sb->dev, o, s.out, s.gerr, t, s.stream) : ToYuv(s.out, o, s.stream)) == CUDA_SUCCESS;
+            ok = ok && BarFix(sa->dev, sb->dev, o, t, s.stream) == CUDA_SUCCESS;
             pin = TakePin();
             if (pin)
                 cudaMemcpyAsync(pin, o, YuvSize(), cudaMemcpyDeviceToHost, s.stream);
@@ -560,7 +569,8 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
             cuModuleGetFunction(&d.toRgb, d.mod, ((d.half ? "yuv2rgb_half" : "yuv2rgb") + sfx).c_str()) != CUDA_SUCCESS ||
             cuModuleGetFunction(&d.toYuv, d.mod, ("rgb2yuv" + sfx).c_str()) != CUDA_SUCCESS ||
             cuModuleGetFunction(&d.warp, d.mod, ("warp" + sfx).c_str()) != CUDA_SUCCESS ||
-            cuModuleGetFunction(&d.warpErr, d.mod, ("warp_err" + sfx).c_str()) != CUDA_SUCCESS)
+            cuModuleGetFunction(&d.warpErr, d.mod, ("warp_err" + sfx).c_str()) != CUDA_SUCCESS ||
+            cuModuleGetFunction(&d.barFix, d.mod, ("bar_fix" + sfx).c_str()) != CUDA_SUCCESS)
             return "kernels de cor nao carregaram (driver antigo?)";
     }
 

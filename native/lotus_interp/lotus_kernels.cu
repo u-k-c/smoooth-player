@@ -184,6 +184,53 @@ __device__ void RgbToYuv(const __half* src, int W, int H, T* Y, T* U, T* V, int 
     V[(size_t)j * suv + i] = (T)fminf(fmaxf(rintf(crs / wsum * 224.f * s + 128.f * s), 0.f), maxv);
 }
 
+// tarjas pretas (letterbox): o fluxo entorta a borda onde algo passa rente a tarja. Por coluna, as linhas do topo e da base que sao
+// pretas nos DOIS quadros de origem (sem interrupcao desde a borda) nao tem conteudo nenhum para interpolar: copia do quadro a.
+// Quadro escuro por inteiro cai aqui tambem e fica igual ao original, que e preto de qualquer jeito. Y+U+V contiguos, como WarpYuv.
+// Com tarja de verdade (>= 1/32 da altura, vista em 16 colunas), as poucas linhas de imagem coladas nela recebem so a mistura dos
+// dois quadros (a borda da imagem e reta nos dois): o RIFE ali ondula o contorno.
+template <typename T>
+__device__ void BarFix(const T* a, const T* b, T* o, int w, int h, int bits, float t)
+{
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    if (x >= w) return;
+    int thr = 18 << (bits - 8), top = 0, bot = 0, gt = h, gb = h;
+    for (int k = 0; k < 16; k++)  // tarja: menor extensao preta entre 16 colunas espalhadas
+    {
+        int px = (int)((long long)(w - 1) * k / 15), tt = 0, bb = 0;
+        while (tt < h && a[(size_t)tt * w + px] <= thr && b[(size_t)tt * w + px] <= thr) tt++;
+        while (bb < h - tt && a[(size_t)(h - 1 - bb) * w + px] <= thr && b[(size_t)(h - 1 - bb) * w + px] <= thr) bb++;
+        gt = min(gt, tt);
+        gb = min(gb, bb);
+    }
+    while (top < h && a[(size_t)top * w + x] <= thr && b[(size_t)top * w + x] <= thr) top++;
+    while (bot < h - top && a[(size_t)(h - 1 - bot) * w + x] <= thr && b[(size_t)(h - 1 - bot) * w + x] <= thr) bot++;
+    int band = max(4, h / 180), cw = (w + 1) / 2, ch = (h + 1) / 2, cx = x / 2;
+    size_t uo = (size_t)w * h, vo = uo + (size_t)cw * ch;
+    int t0 = gt >= h / 32 && gt < h ? gt : -1, b0 = gb >= h / 32 && gb < h ? h - gb : -1;  // primeira linha de imagem abaixo do topo / acima da base
+    for (int y = 0; y < top; y++) o[(size_t)y * w + x] = a[(size_t)y * w + x];
+    for (int y = h - bot; y < h; y++) o[(size_t)y * w + x] = a[(size_t)y * w + x];
+    for (int i = 0; i < band; i++)
+    {
+        int y = t0 >= 0 ? t0 + i : -1, z = b0 >= 0 ? b0 - 1 - i : -1;
+        if (y >= top && y < h - bot) o[(size_t)y * w + x] = (T)(a[(size_t)y * w + x] + ((float)b[(size_t)y * w + x] - a[(size_t)y * w + x]) * t + 0.5f);
+        if (z >= top && z < h - bot) o[(size_t)z * w + x] = (T)(a[(size_t)z * w + x] + ((float)b[(size_t)z * w + x] - a[(size_t)z * w + x]) * t + 0.5f);
+    }
+    if (x & 1) return;
+    for (int y = 0; y < top / 2; y++) { o[uo + (size_t)y * cw + cx] = a[uo + (size_t)y * cw + cx]; o[vo + (size_t)y * cw + cx] = a[vo + (size_t)y * cw + cx]; }
+    for (int y = (h - bot + 1) / 2; y < ch; y++) { o[uo + (size_t)y * cw + cx] = a[uo + (size_t)y * cw + cx]; o[vo + (size_t)y * cw + cx] = a[vo + (size_t)y * cw + cx]; }
+    for (int i = 0; i < band / 2 + 1; i++)
+    {
+        int y = t0 >= 0 ? (t0 + 1) / 2 + i : -1, z = b0 >= 0 ? b0 / 2 - 1 - i : -1;
+        for (int c = 0; c < 2; c++)
+        {
+            size_t co = c ? vo : uo;
+            if (y >= top / 2 && y < (h - bot + 1) / 2) o[co + (size_t)y * cw + cx] = (T)(a[co + (size_t)y * cw + cx] + ((float)b[co + (size_t)y * cw + cx] - a[co + (size_t)y * cw + cx]) * t + 0.5f);
+            if (z >= top / 2 && z < (h - bot + 1) / 2) o[co + (size_t)z * cw + cx] = (T)(a[co + (size_t)z * cw + cx] + ((float)b[co + (size_t)z * cw + cx] - a[co + (size_t)z * cw + cx]) * t + 0.5f);
+        }
+    }
+}
+
 extern "C" {
 __global__ void yuv2rgb_u8(const uint8_t* Y, const uint8_t* U, const uint8_t* V, int sy, int suv, int w, int h, int bits, float kr, float kb, __half* dst, int W, int H)
 {
@@ -224,5 +271,13 @@ __global__ void rgb2yuv_u8(const __half* src, int W, int H, uint8_t* Y, uint8_t*
 __global__ void rgb2yuv_u16(const __half* src, int W, int H, uint16_t* Y, uint16_t* U, uint16_t* V, int sy, int suv, int w, int h, int bits, float kr, float kb)
 {
     RgbToYuv(src, W, H, Y, U, V, sy, suv, w, h, bits, kr, kb);
+}
+__global__ void bar_fix_u8(const uint8_t* a, const uint8_t* b, uint8_t* o, int w, int h, int bits, float t)
+{
+    BarFix(a, b, o, w, h, bits, t);
+}
+__global__ void bar_fix_u16(const uint16_t* a, const uint16_t* b, uint16_t* o, int w, int h, int bits, float t)
+{
+    BarFix(a, b, o, w, h, bits, t);
 }
 }
