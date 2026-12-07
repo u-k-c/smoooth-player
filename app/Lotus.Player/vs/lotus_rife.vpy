@@ -74,12 +74,9 @@ else:
         if pad_w or pad_h:
             rgb = core.std.AddBorders(rgb, right=pad_w, bottom=pad_h)
 
-    if cfg.get("scene_detect") and hasattr(core, "misc"):
-        luma = rgb if gpu_color else core.resize.Bicubic(rgb, format=vs.GRAY8, matrix_s=matrix)
-        sc = core.misc.SCDetect(luma, threshold=0.12)
-        rgb = core.std.CopyFrameProps(rgb, sc, props=["_SceneChangeNext", "_SceneChangePrev"])
-
+    # cortes de cena: quem detecta e o plugin (o SCDetect e do miscfilters, que o runtime nao traz)
     args = {"matrix": {"2020ncl": 9, "709": 1, "170m": 6}[matrix], "align": mult} if gpu_color else {}
+    args["scene_detect"] = int(bool(cfg.get("scene_detect", True)))
     if cfg.get("ab_flag"):
         args["ab_flag"] = cfg["ab_flag"]
     if cfg.get("trt_dir"):

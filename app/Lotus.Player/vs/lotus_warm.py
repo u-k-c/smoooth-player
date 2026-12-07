@@ -25,6 +25,6 @@ core.std.LoadPlugin(cfg["plugin"])
 a = core.std.BlankClip(width=w, height=h, format=vs.YUV420P8, length=1, color=[100, 120, 140])
 b = core.std.BlankClip(width=w, height=h, format=vs.YUV420P8, length=1, color=[140, 130, 120])
 clip = core.lotus.RIFE(core.std.Interleave([a, b]), onnx=str(onnx), multi_num=2, multi_den=1, trt_dir=cfg["trt_dir"],
-                       streams=int(cfg.get("streams", 2)), matrix=1, align=align)
+                       streams=int(cfg.get("streams", 2)), matrix=1, align=align, scene_detect=0)  # as cores diferentes pareceriam corte
 clip.get_frame(1)
 print("engine pronto", flush=True)
