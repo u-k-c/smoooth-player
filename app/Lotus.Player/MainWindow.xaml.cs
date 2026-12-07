@@ -271,6 +271,7 @@ public partial class MainWindow : Window
             target = Interpolation.MatchHz(fps, _desktopHz, d.Modes);
         }
         if (target == _matchedHz) return;
+        HoldForSwitch();
         if (target is { } hz && !HwProbe.SetHz(_matchedDevice, hz)) target = null;
         if (target is null) HwProbe.RestoreHz(_matchedDevice);
         LotusCore.Log(LotusCore.Level.Info, target is null ? $"monitor: de volta a {_desktopHz} Hz" : $"monitor: {_desktopHz} -> {target} Hz");
@@ -279,6 +280,28 @@ public partial class MainWindow : Window
         // o video e uma janela filha: nao recebe o aviso de troca de modo do Windows
         _mpv.SetString("display-fps-override", (target ?? 0).ToString());
         SyncMode(_plan is not null);
+    }
+
+    private bool _held, _closing;
+    private int _holdToken;
+
+    /// <summary>A tela fica preta cerca de 1 s na troca de Hz: segura o video para nao perder cena nem engasgar o audio.</summary>
+    private void HoldForSwitch()
+    {
+        if (_closing) return;
+        if (!_held)
+        {
+            if (_mpv!.GetString("pause") == "yes") return;  // pausado pelo usuario: continua assim
+            _held = true;
+            _mpv.SetString("pause", "yes");
+        }
+        int token = ++_holdToken;
+        _ = Task.Delay(1500).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
+        {
+            if (token != _holdToken || _mpv is null || _closing) return;
+            _held = false;
+            _mpv.SetString("pause", "no");
+        }));
     }
 
     /// <summary>Chamado pelo Tick: confirma que o filtro esta entregando o fps alvo, ou desiste.</summary>
@@ -634,6 +657,7 @@ public partial class MainWindow : Window
 
     private void SaveState()
     {
+        _closing = true;
         if (_fullscreen) SetFullscreen(false);
         var b = RestoreBounds;
         if (!b.IsEmpty)
