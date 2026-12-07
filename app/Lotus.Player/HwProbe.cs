@@ -81,6 +81,54 @@ public static unsafe partial class HwProbe
 
     [LibraryImport("nvapi64.dll")] private static partial nint nvapi_QueryInterface(uint id);
 
+    /// <summary>Nome do monitor da janela (\\.\DISPLAYn), Hz atual e os Hz disponiveis na resolucao atual.</summary>
+    public static (string Device, int Hz, int[] Modes)? Display(nint hwnd)
+    {
+        var mi = new MonitorInfoEx { Size = (uint)sizeof(MonitorInfoEx) };
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, 2), ref mi)) return null;
+        var device = new string(mi.Device);
+        var cur = new DevMode { Size = (ushort)sizeof(DevMode) };
+        if (!EnumDisplaySettingsW(device, -1 /* ENUM_CURRENT_SETTINGS */, ref cur)) return null;
+        var modes = new HashSet<int>();
+        var m = new DevMode { Size = (ushort)sizeof(DevMode) };
+        for (int i = 0; EnumDisplaySettingsW(device, i, ref m); i++)
+            if (m.Width == cur.Width && m.Height == cur.Height) modes.Add((int)m.Frequency);
+        return (device, (int)cur.Frequency, [.. modes]);
+    }
+
+    /// <summary>Troca so o Hz, de forma temporaria (CDS_FULLSCREEN: o Windows desfaz sozinho se o processo morrer).</summary>
+    public static bool SetHz(string device, int hz)
+    {
+        var m = new DevMode { Size = (ushort)sizeof(DevMode) };
+        if (!EnumDisplaySettingsW(device, -1, ref m)) return false;
+        m.Frequency = (uint)hz;
+        m.Fields = 0x80000 | 0x100000 | 0x400000;  // largura, altura, frequencia
+        return ChangeDisplaySettingsExW(device, &m, 0, 4 /* CDS_FULLSCREEN */, 0) == 0;
+    }
+
+    /// <summary>Volta ao modo salvo nas configuracoes do Windows.</summary>
+    public static void RestoreHz(string device) => ChangeDisplaySettingsExW(device, null, 0, 0, 0);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DevMode  // DEVMODEW (220 bytes)
+    {
+        public fixed char DeviceName[32];
+        public ushort SpecVersion, DriverVersion, Size, DriverExtra;
+        public uint Fields;
+        public fixed int Union[4];
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        public fixed char FormName[32];
+        public ushort LogPixels;
+        public uint BitsPerPel, Width, Height, DisplayFlags, Frequency;
+        public fixed uint Rest[8];
+    }
+
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool EnumDisplaySettingsW(string device, int mode, ref DevMode dm);
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int ChangeDisplaySettingsExW(string device, DevMode* dm, nint hwnd, uint flags, nint param);
+
     /// <summary>Notebook fora da tomada.</summary>
     public static bool OnBattery() => GetSystemPowerStatus(out var s) && s.ACLineStatus == 0;
 

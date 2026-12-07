@@ -61,7 +61,7 @@ public partial class MainWindow : Window
         Closed += (_, _) => { _tick.Stop(); Benchmarker.Cancel(); _mpv?.Dispose(); };
         LocationChanged += (_, _) => PlaceBar();
         SizeChanged += (_, _) => PlaceBar();
-        StateChanged += (_, _) => PlaceBar();
+        StateChanged += (_, _) => { PlaceBar(); MatchRefresh(); };
         Activated += (_, _) => PlaceBar();
         Drop += OnDrop;
         _bar.Drop += OnDrop;
@@ -183,7 +183,7 @@ public partial class MainWindow : Window
         _warmToken++;  // cancela um preparo de engine pendente (outro video ou outra configuracao)
         var plan = _settings.InterpolationEnabled && _interp.Available
             ? Interpolation.Plan(_settings, _mpv.GetDouble("container-fps"), (int)_mpv.GetLong("width"),
-                (int)_mpv.GetLong("height"), _mpv.GetDouble("display-fps"))
+                (int)_mpv.GetLong("height"), _matchedHz is null ? _mpv.GetDouble("display-fps") : _desktopHz)  // o plano olha o Hz do desktop
             : null;
         var file = _mpv.GetString("path") ?? "";
         if (file != _capFile) { _capFile = file; _fpsCap = null; _capRetryMs = 120_000; }  // outro video: recomeca do fps cheio
@@ -203,6 +203,7 @@ public partial class MainWindow : Window
             UseRife(false);
             if (userToggled) Toast(plan is null ? "Interpolação desligada" : $"Sem interpolação: {plan.Reason}");
             _bar.SetInterp(_settings.InterpolationEnabled, false, null);
+            MatchRefresh();
             return;
         }
 
@@ -229,6 +230,7 @@ public partial class MainWindow : Window
         _interp.AbOn = true;
         _mpv!.Command("vf", "add", vf);
         _plan = plan;
+        MatchRefresh();
         _interpSince = DateTime.UtcNow;
         LotusCore.Log(LotusCore.Level.Info, $"interpolacao: RIFE {plan.Model} scale {plan.Scale} -> {plan.Fps} fps ({plan.Reason})");
         _mpv.ShowText($"Preparando interpolação para {plan.Fps} fps…", 60000);
@@ -244,7 +246,39 @@ public partial class MainWindow : Window
         _mpv.SetString("interpolation", on ? "no" : "yes");
         // acima de 200 Hz o display-resample redesenha a cada vsync e disputa a GPU com o RIFE (4K em 300 Hz:
         // ~0,7 quadro perdido/s); pelo relogio do audio so desenha quadro novo, e o erro de vsync fica < 5 ms
-        _mpv.SetString("video-sync", on && _mpv.GetDouble("display-fps") > 200 ? "audio" : "display-resample");
+        SyncMode(on);
+    }
+
+    private void SyncMode(bool rife) =>
+        _mpv!.SetString("video-sync", rife && (_matchedHz ?? _mpv.GetDouble("display-fps")) > 200 ? "audio" : "display-resample");
+
+    private int? _matchedHz;  // Hz trocado agora (null = desktop)
+    private int _desktopHz;
+    private string _matchedDevice = "";
+
+    /// <summary>Em tela cheia, deixa o monitor num multiplo exato do fps do video; fora dela, volta ao Hz do desktop.</summary>
+    private void MatchRefresh()
+    {
+        if (_mpv is null) return;
+        int? target = null;
+        if (_fullscreen && _settings.MatchRefresh && WindowState != WindowState.Minimized
+            && HwProbe.Vrr(new System.Windows.Interop.WindowInteropHelper(this).Handle) != true  // com G-SYNC o monitor ja segue o video
+            && HwProbe.Display(new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } d)
+        {
+            double fps = _plan?.Fps ?? _mpv.GetDouble("container-fps");
+            if (!double.IsFinite(fps)) return;  // entre um video e outro: nao fica piscando a tela
+            if (_matchedHz is null) (_desktopHz, _matchedDevice) = (d.Hz, d.Device);
+            target = Interpolation.MatchHz(fps, _desktopHz, d.Modes);
+        }
+        if (target == _matchedHz) return;
+        if (target is { } hz && !HwProbe.SetHz(_matchedDevice, hz)) target = null;
+        if (target is null) HwProbe.RestoreHz(_matchedDevice);
+        LotusCore.Log(LotusCore.Level.Info, target is null ? $"monitor: de volta a {_desktopHz} Hz" : $"monitor: {_desktopHz} -> {target} Hz");
+        _matchedHz = target;
+        _govGraceUntil = Environment.TickCount64 + 5000;  // a troca de modo derruba alguns quadros
+        // o video e uma janela filha: nao recebe o aviso de troca de modo do Windows
+        _mpv.SetString("display-fps-override", (target ?? 0).ToString());
+        SyncMode(_plan is not null);
     }
 
     /// <summary>Chamado pelo Tick: confirma que o filtro esta entregando o fps alvo, ou desiste.</summary>
@@ -551,6 +585,7 @@ public partial class MainWindow : Window
         }
         _bar.SetFullscreen(on);
         PlaceBar();
+        MatchRefresh();
     }
 
     private void OnKey(object sender, KeyEventArgs e)

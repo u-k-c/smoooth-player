@@ -215,8 +215,28 @@ public sealed class Interpolation
     }
 
     /// <summary>Checagem rapida do Planner: Lotus.Player.exe --selftest (sai com codigo 0 se passar).</summary>
+    /// <summary>
+    /// Hz para casar com o fps na tela cheia, ou null para nao mexer. 48 fps em 300 Hz sao 6,25 atualizacoes por quadro
+    /// (quadros de 20, 20, 20, 23 ms: microtremido nas panoramicas); em 144 Hz sao 3 exatas. So troca para ate 200 Hz,
+    /// onde o mpv trava a cadencia no vsync (display-resample).
+    /// </summary>
+    public static int? MatchHz(double fps, int current, IEnumerable<int> modes)
+    {
+        if (!double.IsFinite(fps) || fps <= 0) return null;
+        bool Fits(int hz) { double r = hz / fps, n = Math.Round(r); return n >= 1 && Math.Abs(r - n) / r < 0.006; }
+        if (Fits(current)) return null;
+        int best = modes.Where(h => h <= 200 && Fits(h)).DefaultIfEmpty(0).Max();
+        return best > 0 ? best : null;
+    }
+
     public static int SelfTest()
     {
+        int[] hz = [50, 59, 60, 119, 120, 144, 240, 270, 300];
+        foreach (var (fps, cur, want) in new (double, int, int?)[] {
+            (48, 300, 144), (47.952, 300, 144), (23.976, 300, 144), (60, 300, null), (60, 144, 120), (48, 144, null),
+            (59.94, 144, 120), (50, 144, 50), (72, 300, 144), (double.NaN, 300, null) })
+            if (MatchHz(fps, cur, hz) != want) throw new Exception($"MatchHz({fps}, {cur}) = {MatchHz(fps, cur, hz)}, esperava {want}");
+
         var s = new Settings();
         void Expect(InterpPlan p, bool on, int fps, double scale = 1.0)
         {
