@@ -121,12 +121,11 @@ __device__ void WarpYuv(const T* a, const T* b, T* o, int w, int h, int bits, co
     int cw = (w + 1) / 2, ch = (h + 1) / 2;
     if (i >= cw || j >= ch) return;
     float maxv = (float)((1 << bits) - 1), fl[5];
-    // mesma regra do grafo ONNX (tools/export_onnx.py), limites um pouco menores porque o erro e so de luma e o fluxo e de meia resolucao: o erro medio de |warp0 - warp1| diz quanto confiar no fluxo.
-    // ate 0,03 e o RIFE puro, de 0,075 em diante so a mistura dos dois quadros (borrao de movimento, sem manchas) e acima
-    // de 0,17 e corte de cena: sai o quadro original mais proximo em vez de uma dissolucao
+    // mesma regra do grafo ONNX (tools/export_onnx.py), limites um pouco menores porque o erro e so de luma e o fluxo e de meia
+    // resolucao: ate 0,031 de erro medio |warp0 - warp1| e o RIFE puro, de 0,045 em diante sai o quadro original mais proximo
     float mean = *gerr / (float)(((w + 3) / 4) * ((h + 3) / 4));
-    float trust = fminf(fmaxf((0.075f - mean) * (1.f / 0.045f), 0.f), 1.f);
-    float cut = fminf(fmaxf((0.17f - mean) * (1.f / 0.06f), 0.f), 1.f);
+    float trust = fminf(fmaxf((0.045f - mean) * (1.f / 0.014f), 0.f), 1.f);
+    float cut = trust;
     const T* nearY = t >= 0.49f ? b : a;
     for (int dy = 0; dy < 2; dy++)
         for (int dx = 0; dx < 2; dx++)

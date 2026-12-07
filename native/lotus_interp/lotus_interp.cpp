@@ -17,6 +17,7 @@
 // - ab_flag: nome de memoria compartilhada de 1 byte; 0 = devolve os quadros originais repetidos (A/B
 //   instantaneo, sem chamar a GPU), 1 = interpola.
 // - Quadro de origem com _SceneChangeNext = 1 nao e interpolado (repete), como no vs-mlrt.
+// - scene_detect=1 (padrao, so YUV): o proprio plugin acha os cortes (ver IsCut) e repete o quadro neles.
 #include <windows.h>
 
 #include <algorithm>
@@ -142,8 +143,22 @@ struct Src
     uint64_t used = 0;
 };
 
+// Quadro de origem resumido para achar cortes: luma reduzida (media de blocos, ~480 de largura) e o histograma
+// de cada quadrante.
+struct Thumb
+{
+    int idx = -1;
+    std::vector<float> y;
+    float mean = 0;
+    float hist[4][32]{};
+};
+
 struct Interp
 {
+    bool sceneDetect = true;
+    std::mutex thumbLock;
+    std::vector<std::shared_ptr<const Thumb>> thumbs;  // anel dos ultimos quadros resumidos
+    size_t thumbNext = 0;
     VSNode* node = nullptr;
     VSVideoInfo vi{};
     int srcFrames = 0, w = 0, h = 0;  // w/h: tamanho do modelo (com pad)
@@ -401,6 +416,87 @@ struct Interp
     }
 };
 
+std::shared_ptr<const Thumb> GetThumb(Interp& d, int idx, VSFrameContext* fc, const VSAPI* vsapi)
+{
+    {
+        std::lock_guard lk(d.thumbLock);
+        for (auto& t : d.thumbs)
+            if (t && t->idx == idx) return t;
+    }
+    const VSFrame* f = vsapi->getFrameFilter(idx, d.node, fc);
+    if (!f) return nullptr;
+    int block = std::max(4, d.vw / 480), tw = d.vw / block, th = d.vh / block;
+    auto t = std::make_shared<Thumb>();
+    t->idx = idx;
+    t->y.resize((size_t)tw * th);
+    const uint8_t* src = vsapi->getReadPtr(f, 0);
+    ptrdiff_t stride = vsapi->getStride(f, 0);
+    float black = float(16 << (d.bits - 8)), range = float(219 << (d.bits - 8)) * block * block;
+    int count[4]{};
+    for (int ty = 0; ty < th; ty++)
+        for (int tx = 0; tx < tw; tx++)
+        {
+            uint32_t sum = 0;
+            for (int y = ty * block; y < (ty + 1) * block; y++)
+            {
+                const uint8_t* line = src + y * stride;
+                if (d.bytes == 1)
+                    for (int x = tx * block; x < (tx + 1) * block; x++) sum += line[x];
+                else
+                    for (int x = tx * block; x < (tx + 1) * block; x++) sum += reinterpret_cast<const uint16_t*>(line)[x];
+            }
+            float v = std::clamp((sum - black * block * block) / range, 0.f, 1.f);
+            t->y[(size_t)ty * tw + tx] = v;
+            t->mean += v;
+            int q = (ty >= th / 2 ? 2 : 0) + (tx >= tw / 2 ? 1 : 0);
+            t->hist[q][std::min(31, int(v * 32))] += 1;
+            count[q]++;
+        }
+    t->mean /= std::max<size_t>(1, t->y.size());
+    for (int q = 0; q < 4; q++)
+        for (float& h : t->hist[q]) h /= std::max(1, count[q]);
+    vsapi->freeFrame(f);
+    std::lock_guard lk(d.thumbLock);
+    if (d.thumbs.size() < 12) d.thumbs.push_back(t);
+    else d.thumbs[d.thumbNext++ % 12] = t;
+    return t;
+}
+
+// Corte entre os quadros i e i+1? A diferenca de um corte e um pico isolado em relacao aos pares vizinhos; movimento
+// rapido mantem os vizinhos altos. Dois sinais: brilho (pega corte entre cenas escuras) e histograma por quadrante
+// (pega corte no meio de acao, onde o brilho ja varia muito). Clarao (tiro, explosao) tambem conta: o brilho medio
+// salta de um quadro para o outro, o fluxo nao tem o que seguir e o resultado era imagem dupla. Limiares conferidos a olho em episodios reais; errar
+// para mais custa um quadro repetido, errar para menos derrete uma cena na outra.
+bool IsCut(Interp& d, int i, VSFrameContext* fc, const VSAPI* vsapi)
+{
+    std::shared_ptr<const Thumb> t[4];
+    for (int k = 0; k < 4; k++)
+    {
+        int idx = i - 1 + k;
+        if (idx >= 0 && idx < d.srcFrames) t[k] = GetThumb(d, idx, fc, vsapi);
+    }
+    if (!t[1] || !t[2]) return false;
+    auto dist = [](const Thumb& a, const Thumb& b)
+    {
+        double y = 0, h = 0;
+        for (size_t p = 0; p < a.y.size(); p++) y += std::abs(a.y[p] - b.y[p]);
+        for (int q = 0; q < 4; q++)
+            for (int p = 0; p < 32; p++) h += std::abs(a.hist[q][p] - b.hist[q][p]);
+        return std::pair<double, double>(y / a.y.size(), h / 8);  // histograma: 0 (igual) a 1 (nada em comum)
+    };
+    auto [y, h] = dist(*t[1], *t[2]);
+    double ay = 0, ah = 0;
+    for (int k : {0, 2})
+        if (t[k] && t[k + 1])
+        {
+            auto [ny, nh] = dist(*t[k], *t[k + 1]);
+            ay = std::max(ay, ny);
+            ah = std::max(ah, nh);
+        }
+    bool flash = std::abs(t[1]->mean - t[2]->mean) > 0.06f;  // fade comum muda ~0,02 por quadro
+    return flash || y > 0.14 || (y > 0.025 && y > 3 * ay) || (h > 0.15 && h > 2.2 * ah);
+}
+
 const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameData, VSFrameContext* fc, VSCore* core, const VSAPI* vsapi)
 {
     auto* d = static_cast<Interp*>(instance);
@@ -415,6 +511,11 @@ const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameDat
         *frameData = reinterpret_cast<void*>(intptr_t(interp));  // a decisao vale ate o arAllFramesReady
         vsapi->requestFrameFilter(i, d->node, fc);
         if (interp) vsapi->requestFrameFilter(i + 1, d->node, fc);
+        if (interp && d->sceneDetect && d->yuv)  // vizinhos do par, para a deteccao de corte
+        {
+            if (i > 0) vsapi->requestFrameFilter(i - 1, d->node, fc);
+            if (i + 2 < d->srcFrames) vsapi->requestFrameFilter(i + 2, d->node, fc);
+        }
         return nullptr;
     }
     if (reason != arAllFramesReady) return nullptr;
@@ -426,6 +527,7 @@ const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameDat
     {
         int err = 0;
         if (vsapi->mapGetInt(vsapi->getFramePropertiesRO(a), "_SceneChangeNext", 0, &err) && !err) interp = false;
+        if (interp && d->sceneDetect && d->yuv && IsCut(*d, i, fc, vsapi)) interp = false;
     }
 
     VSFrame* dst;
@@ -764,6 +866,11 @@ void VS_CC Create(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI*
     else if (auto e = Init(*d, onnxPath, engineDir, dlls, streams, lean != 0); !e.empty())
         return fail(e);
 
+    int scene = vsapi->mapGetIntSaturated(in, "scene_detect", 0, &err);
+    d->sceneDetect = err || scene != 0;
+    d->thumbs.clear();  // os indices de quadro recomecam a cada seek (Interp reaproveitado)
+    d->thumbNext = 0;
+
     d->vi = *vi;
     d->vi.numFrames = (int)std::min<int64_t>((int64_t)vi->numFrames * d->num / d->den, INT32_MAX);
     if (vi->fpsNum > 0 && vi->fpsDen > 0)
@@ -788,6 +895,6 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
     vspapi->configPlugin("com.lotus.interp", "lotus", "Lotus RIFE (TensorRT)", VS_MAKE_VERSION(1, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction("RIFE",
                              "clip:vnode;onnx:data;multi_num:int;multi_den:int:opt;streams:int:opt;"
-                             "engine_dir:data:opt;trt_dir:data:opt;ab_flag:data:opt;lean:int:opt;matrix:int:opt;align:int:opt;",
+                             "engine_dir:data:opt;trt_dir:data:opt;ab_flag:data:opt;lean:int:opt;matrix:int:opt;align:int:opt;scene_detect:int:opt;",
                              "clip:vnode;", Create, nullptr, plugin);
 }

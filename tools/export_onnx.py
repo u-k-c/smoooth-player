@@ -51,8 +51,11 @@ MODELS = {
 # a imagem em manchas, em 0,066-0,10; cortes de cena, acima de 0,27.
 # So o erro do quadro inteiro decide o quanto confiar no RIFE (o erro local em borda de oclusao e normal, o RIFE resolve e
 # a mascara local so rasgava a borda: medido). A mascara local ficou so para regioes realmente quebradas, bem suavizada.
-TRUST_LO, TRUST_HI = 0.035, 0.09  # erro medio do quadro: ate 0,035 e RIFE puro, de 0,09 em diante so a mistura dos dois quadros
-CUT_LO, CUT_HI = 0.13, 0.19  # acima disso e corte: a mistura vira o quadro original mais proximo (dissolucao nao)
+# de 0,036 a 0,052 o quadro inteiro passa do RIFE direto para o quadro original mais proximo: nesses pares o RIFE rasgava a
+# imagem (tiroteio, 2026-12-07) e a mistura virava imagem dupla. Em 600 pares de cenas normais nenhum passa de 0,036.
+# Nao baixar de 0,036: entre 0,022 e 0,035 ha camera na mao e panoramica, onde o RIFE acerta (medido).
+TRUST_LO, TRUST_HI = 0.036, 0.052  # erro medio do quadro: ate 0,036 e RIFE puro
+CUT_LO, CUT_HI = 0.036, 0.052  # o que substitui o RIFE: o quadro mais proximo (abaixo de CUT_LO, a mistura dos dois)
 PIX_POOL, PIX_PASSES = 15, 3  # suavizacao do erro local (3 passes de media 15x15, bordas macias)
 PIX_LO, PIX_HI = 0.12, 0.30  # erro local suavizado: so aqui o pedaco quebrado vira mistura
 
