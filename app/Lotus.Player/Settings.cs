@@ -22,6 +22,8 @@ public sealed class Settings
 
     // ---- interpolacao
     public bool InterpolationEnabled { get; set; } = true;
+    /// <summary>Em tela cheia, troca o Hz do monitor para um multiplo exato do fps do video.</summary>
+    public bool MatchRefresh { get; set; } = true;
     /// <summary>"auto" ou um modelo RIFE (4.6, 4.25_lite...).</summary>
     public string InterpModel { get; set; } = "auto";
     /// <summary>0 = automatico (60, ou 48 em 4K).</summary>

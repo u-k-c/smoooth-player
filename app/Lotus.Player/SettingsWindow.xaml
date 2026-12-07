@@ -95,6 +95,13 @@
     <TextBlock Text="FPS ALVO" Style="{StaticResource Section}"/>
     <WrapPanel x:Name="FpsChips"/>
 
+    <TextBlock Text="TELA CHEIA" Style="{StaticResource Section}"/>
+    <DockPanel>
+      <ToggleButton x:Name="HzChip" DockPanel.Dock="Right" VerticalAlignment="Center" Style="{StaticResource Chip}" Margin="8,0,0,0" Content="Ligado"/>
+      <TextBlock Text="Ajustar os Hz do monitor ao vídeo (cadência sem microtremido; a tela pisca ao entrar e sair)."
+                 TextWrapping="Wrap" Foreground="{StaticResource FgDim}" VerticalAlignment="Center"/>
+    </DockPanel>
+
     <TextBlock Text="PLAYER PADRÃO" Style="{StaticResource Section}"/>
     <DockPanel>
       <ToggleButton x:Name="DefaultChip" DockPanel.Dock="Right" Style="{StaticResource Chip}" Margin="8,0,0,0" Content="Definir como padrão"/>

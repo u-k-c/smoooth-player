@@ -52,6 +52,15 @@ public partial class SettingsWindow : Window
             FpsChips.Children.Add(chip);
         }
 
+        HzChip.IsChecked = s.MatchRefresh;
+        HzChip.Content = s.MatchRefresh ? "Ligado" : "Desligado";
+        HzChip.Click += (_, _) =>
+        {
+            _s.MatchRefresh = HzChip.IsChecked == true;
+            HzChip.Content = _s.MatchRefresh ? "Ligado" : "Desligado";
+            Changed?.Invoke();
+        };
+
         ShowDefault();
         Activated += (_, _) => ShowDefault();  // volta das Configuracoes do Windows ja atualizado
         DefaultChip.Click += (_, _) =>
