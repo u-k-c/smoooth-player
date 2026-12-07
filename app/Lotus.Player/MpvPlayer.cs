@@ -39,7 +39,10 @@ public sealed unsafe class MpvPlayer : IDisposable
 
         Opt("wid", wid.ToString());
         Opt("config", "no");                 // ignora o mpv.conf do usuario: comportamento previsivel
+        Opt("profile", "high-quality");      // upscale ewa_lanczos e deband (faixas em cena escura de streaming)
         Opt("vo", "gpu-next");
+        // com config=no o mpv nao tem pasta de cache: sem isto os shaders recompilam (e engasgam) a cada abertura
+        Opt("gpu-shader-cache-dir", System.IO.Path.Combine(Settings.Dir, "shaders"));
         Opt("gpu-api", "d3d11");
         // renderiza na GPU do monitor da janela (com iGPU + placa dedicada, a padrao do Windows e a do
         // monitor principal; a outra pagaria uma copia entre placas por quadro e perderia quadros)
