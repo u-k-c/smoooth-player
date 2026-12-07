@@ -627,6 +627,21 @@ std::string BuildEngine(const TrtDlls& dlls, Logger& log, const std::string& onn
     std::unique_ptr<IBuilderConfig> cfg(builder->createBuilderConfig());
 #pragma warning(suppress : 4996)
     cfg->setFlag(BuilderFlag::kFP16);
+    // FP16 so nas convolucoes. Com tudo em FP16 (warp, somas do fluxo, resize) a saida enchia de manchas que o modelo nao tem
+    // (medido em 2026-12-07 contra o PyTorch em float32: ate 10% dos pixels errados; assim, 0,4%). Custa ~9% de velocidade.
+    for (int i = 0; i < net->getNbLayers(); i++)
+    {
+        ILayer* layer = net->getLayer(i);
+        auto type = layer->getType();
+        if (type == LayerType::kCONVOLUTION || type == LayerType::kDECONVOLUTION || type == LayerType::kCONSTANT ||
+            type == LayerType::kSHAPE)
+            continue;
+        auto out = layer->getOutput(0)->getType();
+        if (out != DataType::kFLOAT && out != DataType::kHALF) continue;  // indices e formas ficam inteiros
+        layer->setPrecision(DataType::kFLOAT);
+        for (int o = 0; o < layer->getNbOutputs(); o++)
+            if (layer->getOutput(o) != net->getOutput(0)) layer->setOutputType(o, DataType::kFLOAT);
+    }
     if (lean)
     {
         cfg->setFlag(BuilderFlag::kVERSION_COMPATIBLE);
@@ -678,7 +693,7 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
 
     // chave do cache: modelo + resolucao + modo + versao do TensorRT + GPU
     auto meta = std::to_string(d.w) + "x" + std::to_string(d.h) + (lean ? "|lean" : "|full") + "|" +
-                std::to_string(NV_TENSORRT_VERSION) + "|" + prop.name + "|" + std::to_string(prop.major) + "." + std::to_string(prop.minor);
+                std::to_string(NV_TENSORRT_VERSION) + "|fp16conv|" + prop.name + "|" + std::to_string(prop.major) + "." + std::to_string(prop.minor);
     auto key = Fnv1a(meta.data(), meta.size(), Fnv1a(onnx.data(), onnx.size()));
     wchar_t name[40];
     swprintf_s(name, L"\\rife_%016llx.plan", (unsigned long long)key);
