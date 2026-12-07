@@ -15,6 +15,8 @@ O produto precisa de um runtime proprio. O peso real dele, medido no PC de refer
 | Python embutido + VapourSynth | ~40 MB | filtro do mpv |
 | Modelos RIFE (4.6, 4.6 scale 0.5, 4.25) | ~40 MB | - |
 
+Os modelos 4.6 da tabela eram os da epoca da medida; hoje o app usa o 4.25 e o 4.25 lite.
+
 ## Opcoes
 1. **TensorRT classico, download no primeiro uso, so a resource da GPU detectada** (NVML -> compute
    capability -> `nvinfer_builder_resource_smXX_10.dll`). Download ~450-850 MB, uma vez. Depois que os

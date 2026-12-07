@@ -1,4 +1,4 @@
-# app/ - o player (fase 1+)
+# app/ - o player
 
 C# / .NET 10 + WPF. O vídeo é desenhado pelo libmpv (build LGPL) numa janela Win32
 filha (`VideoHost`, opção `wid`), com `vo=gpu-next` em D3D11 e decodificação na GPU
@@ -31,13 +31,24 @@ dotnet run --project app\Lotus.Player -c Release -- C:\videos\teste.mkv
 | I | estatísticas |
 | F12 | captura de tela (vai para a Área de Trabalho) |
 | PgUp / PgDn | anterior / próximo da lista |
+| Home | voltar ao início |
+| F1, T | ligar / desligar a interpolação (comparação A/B) |
+| P | configurações |
 
-Arraste vídeos (vira lista de reprodução) ou legendas (.srt, .ass...) para a janela.
+Arraste vídeos (vira lista de reprodução) ou legendas (.srt, .ass...) para a janela. Abrindo um vídeo só, a
+pasta vira a lista (próximo episódio), e cada arquivo retoma de onde parou.
+
+## Interpolação
+
+Precisa do runtime (Python, VapourSynth, TensorRT e modelos). O instalador já traz; em desenvolvimento,
+monte com `tools\build_runtime.ps1`. O Planner escolhe fps, modelo e escala por vídeo (vídeos de 47 fps ou
+mais tocam sem interpolação) e o Governor reduz o fps ou pausa quando outro programa ocupa a GPU.
+Checagem do Planner e do Governor: `Lotus.Player.exe --selftest`.
 
 ## Dados do usuário
 
 `%LOCALAPPDATA%\Lotus\settings.json` (volume, janela, última pasta, `HwDec`, idiomas
-de áudio e legenda) e `%LOCALAPPDATA%\Lotus\logs\lotus.log`.
+de áudio e legenda, interpolação, preset, fps alvo e ajuste de Hz) e `%LOCALAPPDATA%\Lotus\logs\lotus.log`.
 
 ## Teste automatizado de reprodução
 

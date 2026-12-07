@@ -9,5 +9,5 @@ Regra: nada GPL linkado no binario vendido. Planilha de licencas em docs/licenca
 | CUDA cudart / crt (redist) | 13.2.51 | NVIDIA CUDA EULA (redistribuivel) | `tools\fetch_sdk.ps1`; cudart_static linkado no lotus_interp |
 | CUDA nvcc / libnvvm / cccl (redist) | 13.2 | NVIDIA CUDA EULA | so desenvolvimento: `tools\build_kernels.ps1` gera o PTX versionado em `lotus_kernels_ptx.h`; nada disso vai no instalador |
 | VapourSynth4.h | R79 | LGPL-2.1+ | `tools\fetch_sdk.ps1` (so header) |
-| Runtime TensorRT (nvinfer_lean_10, nvinfer_10, nvonnxparser_10) | 10.16 | NVIDIA TensorRT SLA (runtime redistribuivel) | hoje vem do vs-mlrt instalado; o instalador (fase 5) traz as DLLs |
-| Modelos RIFE (Practical-RIFE, ONNX) | 4.6 | MIT | hoje vem do vs-mlrt instalado; `tools/export_onnx.py` (a fazer) gera os nossos |
+| Runtime TensorRT (nvinfer_lean_10, nvinfer_10, nvonnxparser_10) | 10.16 | NVIDIA TensorRT SLA (runtime redistribuivel) | `tools\build_runtime.ps1` copia do TensorRT instalado; o instalador inclui as DLLs |
+| Modelos RIFE (Practical-RIFE, ONNX) | 4.25 e 4.25 lite | MIT | `tools/export_onnx.py` gera a partir dos pesos oficiais |

@@ -1,4 +1,8 @@
-# lotus_adapt - motor adaptativo (fases 2 e 3)
+# lotus_adapt - motor adaptativo
+
+Implementado em C# dentro do player, nao em codigo nativo: `app/Lotus.Player/HwProbe.cs`, `Benchmarker.cs`,
+`Interpolation.cs` (Planner) e `Governor.cs`. Abaixo fica o desenho original, com itens ainda nao feitos
+(ADLX/IGCL, Vulkan, temperatura).
 
 Quatro peças, nesta ordem de construção:
 

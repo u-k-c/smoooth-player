@@ -1,5 +1,8 @@
 # Fase 0 - prova de viabilidade no seu PC
 
+> Fase concluida. O app nao usa o vs-mlrt: este guia serve para repetir medidas e comparar. Os modelos RIFE
+> 4.4 a 4.6 citados abaixo saem corrompidos no TensorRT 10.16 numa RTX 5060 Ti; use 4.7 ou mais novo.
+
 Objetivo: responder com números, em 1 a 2 dias, a pergunta "o RIFE em TensorRT
 segura 24→60 em tempo real na RTX 5060 Ti, em 1080p e em 4K?". Não escreve
 código de produto: usa mpv + VapourSynth + vs-mlrt, o mesmo caminho que o SVP usa.

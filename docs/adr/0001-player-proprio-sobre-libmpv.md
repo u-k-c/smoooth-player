@@ -1,6 +1,6 @@
 # ADR 0001 - Player proprio sobre libmpv + VapourSynth, RIFE em TensorRT
 
-Status: proposto (2026-12-04)
+Status: aceito e implementado (proposto em 2026-12-04)
 
 ## Decisao
 O MVP e um player proprio (WPF + libmpv em build LGPL) que interpola com um filtro
