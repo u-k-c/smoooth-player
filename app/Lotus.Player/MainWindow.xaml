@@ -20,7 +20,7 @@
                      HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4,0,0,0"/>
         </Border>
         <TextBlock Text="Arraste um vídeo aqui" FontSize="24" FontWeight="SemiBold" Margin="0,26,0,6" HorizontalAlignment="Center"/>
-        <TextBlock Text="ou clique para abrir  ·  Ctrl+O" FontSize="14" Foreground="{StaticResource FgDim}" HorizontalAlignment="Center"/>
+        <TextBlock x:Name="OpenHint" Text="ou clique para abrir  ·  Ctrl+O" FontSize="14" Foreground="{StaticResource FgDim}" HorizontalAlignment="Center"/>
         <TextBlock x:Name="ShortcutHint" FontSize="12" Foreground="#66F2F2F7" Margin="0,36,0,0" HorizontalAlignment="Center" TextAlignment="Center"
                    Text="Espaço pausa  ·  ← → 5 s  ·  ↑ ↓ volume  ·  F tela cheia  ·  S legenda  ·  M mudo"/>
       </StackPanel>

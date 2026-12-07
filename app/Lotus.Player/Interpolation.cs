@@ -41,6 +41,7 @@ public sealed class Interpolation
         _ab = _abMap.CreateViewAccessor(0, 1);
         AbOn = true;
         _script = Path.Combine(AppContext.BaseDirectory, "vs", "lotus_rife.vpy");
+        PruneEngines();
         RuntimeError = PrepareRuntime(s, out _trtDir, out var models) ?? (File.Exists(Plugin) ? null : "lotus_interp.dll ausente");
         ModelsDir = models;
         if (Available)
@@ -159,7 +160,7 @@ public sealed class Interpolation
         if (srcFps >= 47) return new(false, "", 0, 0, $"vídeo já tem {srcFps:0.#} fps");
         if (!double.IsFinite(displayFps) || displayFps < 30) displayFps = 60;
         // acima de 1440p o fluxo sai em meia resolucao (tools/export_onnx.py --flow-only), que so existe para o modelo padrao
-        bool half = height > 1440;
+        bool half = (long)width * height > 2560L * 1440;
         bool autoModel = half || s.InterpModel is not { Length: > 0 } or "auto" or "4.4" or "4.5" or "4.6";
         var model = autoModel ? DefaultModel : s.InterpModel!;
         double scale = half ? 0.5 : 1.0;
@@ -169,12 +170,17 @@ public sealed class Interpolation
         HashSet<int> cleanSet = [];
         // 4K: o RIFE em meia resolucao aguenta 2x (48 fps); 2,5x e 3x (60/72) perdem quadros e o video fica travado, mesmo com o fps fixo
         // ponytail: teto fixo ate o caminho de 4K ganhar folga (issue #20)
-        if (s.InterpTargetFps > 0) candidates = [half ? Math.Min(s.InterpTargetFps, (int)Math.Round(srcFps * 2)) : s.InterpTargetFps];
+        // media fora das taxas de cinema/TV = fps variavel (celular, gravacao de tela): so 2x, que acompanha o ritmo real. A media
+        // esconde trechos mais rapidos, e um multiplicador quebrado sobre ela pedia mais quadros do que a GPU faz (perdia o audio)
+        bool variable = !new[] { 12, 15, 20, 23.976, 24, 25, 29.97, 30 }.Any(r => Math.Abs(srcFps - r) < 0.05);
+        if (variable) candidates = [(int)Math.Round(srcFps * 2)];
+        else if (s.InterpTargetFps > 0) candidates = [half ? Math.Min(s.InterpTargetFps, (int)Math.Round(srcFps * 2)) : s.InterpTargetFps];
         else
         {
             // ate 3x: acima disso quase todo quadro e inventado e os artefatos do RIFE aparecem
             // (24 -> 100 fps em 300 Hz: 96% sintetizados, medido em 2026-12-04)
-            double max = srcFps * MaxMultiplier + 0.5;
+            // 4K: so 2x (a medida sozinha diz que 3x cabe, mas tocando o video ele perde quadros)
+            double max = srcFps * (half ? 2 : MaxMultiplier) + 0.5;
             var clean = Enumerable.Range(1, 6).Select(k => (int)Math.Round(displayFps / k))
                 .Where(t => t >= 48 && t <= max).OrderByDescending(t => t);
             // Economia: o menor fps de cadencia limpa (menos GPU e energia)
@@ -183,7 +189,10 @@ public sealed class Interpolation
             int[] extra = displayFps > 200 ? [72, 60, 48] : [60, 48];
             cleanSet = [.. clean];
             candidates = clean.Concat(extra.Where(t => t <= displayFps + 1 && t <= max)).Distinct();
-            if (displayFps > 200 && s.InterpPreset != Presets.Economy) candidates = candidates.OrderByDescending(t => t);
+            // multiplicador inteiro primeiro: 30 fps vai a 60 (um original a cada dois), nao a 75 (2,5x, quase tudo inventado)
+            bool Whole(int t) => Math.Abs(t / srcFps - Math.Round(t / srcFps)) < 0.01;
+            if (displayFps > 200 && s.InterpPreset != Presets.Economy)
+                candidates = candidates.OrderByDescending(Whole).ThenByDescending(t => t);
         }
         // o 4.25 completo erra bem menos que o lite em movimento rapido com objeto na frente (rasgos de silhueta, medido
         // em quadros reais): Qualidade baixa o fps ate caber nele. Equilibrado tambem o usa a 2x (24 -> 48) quando o
@@ -198,7 +207,8 @@ public sealed class Interpolation
             {
                 if (fps < srcFps * 1.5) continue;  // ganho pequeno demais
                 if (twoX && s.InterpTargetFps == 0 && (fps > srcFps * 2 + 0.5 || !(displayFps > 200 || cleanSet.Contains(fps)))) continue;
-                double need = SynthNeeded(srcFps, fps) * Headroom;
+                // fps variavel: a media esconde os trechos a 30 fps, conta com eles
+                double need = (variable ? Math.Max(30, srcFps) : SynthNeeded(srcFps, fps)) * Headroom;
                 bool heavy = canHeavy && cap * HeavyCost >= need;
                 if (heavyOnly && !heavy && s.InterpTargetFps == 0) continue;
                 if (cap < need && s.InterpTargetFps == 0) continue;
@@ -249,6 +259,8 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 3840, 2160, 60), true, 48, 0.5);       // 4K: meia escala; 60 (2.5x) gera 48/s, nao cabe
         Expect(Plan(s, 23.976, 3840, 2160, 144), true, 48, 0.5);      // 144 Hz: 72 nao cabe, 48 encaixa (3 vsyncs)
         Expect(Plan(s, 23.976, 2560, 1440, 60), true, 48);            // 1440p ainda no modelo cheio
+        Expect(Plan(s, 23.976, 1080, 1920, 60), true, 60);            // video em pe: 1080p, nao 4K
+        Expect(Plan(s, 23.976, 3840, 1400, 60), true, 48, 0.5);       // 4K cortado: pelos pixels, meia escala
         Expect(Plan(new Settings { InterpTargetFps = 60 }, 23.976, 3840, 2160, 60), true, 48, 0.5);  // 4K: fps fixo acima de 2x sobe so ate 2x
         Expect(Plan(new Settings { InterpTargetFps = 72 }, 23.976, 1920, 1080, 144), true, 72);
         if (Plan(new Settings { InterpPreset = Presets.Quality, InterpModel = "4.25" }, 23.976, 3840, 2160, 60).Model != DefaultModel)
@@ -259,6 +271,9 @@ public sealed class Interpolation
         Expect(Plan(s, 23.976, 1280, 720, 144), true, 72);            // 720p sobra GPU, mas no maximo 3x
         Expect(Plan(s, 24, 1280, 720, 300), true, 72);                // 300 Hz: nao 100 (4,2x)
         Expect(Plan(s, 23.976, 1920, 1080, 300), true, 48);           // 300 Hz: 48 fps com o 4.25
+        Expect(Plan(s, 30, 1280, 720, 300), true, 60);                // 30 fps: 2x exato, nao 75
+        Expect(Plan(s, 22.538, 1920, 1080, 300), true, 45);           // fps variavel: 2x
+        Expect(Plan(s, 24, 3840, 2160, 300), true, 48, 0.5);          // 4K em 300 Hz: 2x, nao 72
         var eco = new Settings { InterpPreset = Presets.Economy };
         Expect(Plan(eco, 23.976, 1920, 1080, 144), true, 48);         // Economia: 2x
         if (Plan(s, 23.976, 1920, 1080, 144) is not { Model: "4.25", Fps: 48 }) throw new Exception("Equilibrado: 1080p 72 fps nao cabe no 4.25, ai 4.25 a 48");
@@ -276,10 +291,25 @@ public sealed class Interpolation
 
     private string WarmFile => Path.Combine(Settings.Dir, "warm.txt");
 
+    /// <summary>Apaga engines TensorRT sem uso ha 30 dias (versoes antigas do plugin, tamanhos raros): cada um tem dezenas de MB
+    /// e nada os removia. O plugin renova a data do engine a cada uso.</summary>
+    private void PruneEngines()
+    {
+        var dir = new DirectoryInfo(Path.Combine(Settings.Dir, "engines"));
+        if (!dir.Exists) return;
+        foreach (var f in dir.GetFiles("*.plan").Where(f => f.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-30)))
+            try
+            {
+                f.Delete();
+                File.Delete(WarmFile);  // o proximo video confirma o engine fora do mpv, sem travar
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     private string WarmKey(InterpPlan p, int w, int h)
     {
         var onnx = Path.Combine(ModelsDir, p.Scale == 1 ? $"rife_v{p.Model}.onnx" : $"rife_v{p.Model}.onnx_scale{p.Scale}.onnx");
-        return $"{p.Model}|{p.Scale}|{w}x{h}|{File.GetLastWriteTimeUtc(onnx).Ticks}|{Plugin}";
+        return $"{p.Model}|{p.Scale}|{w}x{h}|{File.GetLastWriteTimeUtc(onnx).Ticks}|{Plugin}|{File.GetLastWriteTimeUtc(Plugin).Ticks}";
     }
 
     /// <summary>Engine deste modelo/tamanho ainda nao foi confirmado como pronto: compilar no filtro travaria o mpv.</summary>

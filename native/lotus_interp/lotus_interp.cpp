@@ -21,9 +21,11 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -162,6 +164,7 @@ struct Interp
     VSNode* node = nullptr;
     VSVideoInfo vi{};
     int srcFrames = 0, w = 0, h = 0;  // w/h: tamanho do modelo (com pad)
+    std::atomic<int64_t> lastDurNum{0}, lastDurDen{0};  // duracao do ultimo quadro de saida
     bool yuv = false;
     bool half = false;  // modelo so de fluxo (tools/export_onnx.py --flow-only): roda em meia resolucao, warp final no kernel
     int vw = 0, vh = 0, bits = 8, bytes = 1;  // tamanho e amostra do video
@@ -547,11 +550,26 @@ const VSFrame* VS_CC GetFrame(int n, int reason, void* instance, void** frameDat
         }
     }
     vsapi->freeFrame(a);
-    if (d->vi.fpsNum > 0)
+    // duracao do quadro de origem dividida pelo multiplicador (dst herdou as propriedades dele): o relogio do video segue o do
+    // arquivo mesmo com fps variavel (celular, gravacao de tela). Um fps fixo tirava essas gravacoes de sincronia com o audio
+    VSMap* p = vsapi->getFramePropertiesRW(dst);
+    int e1 = 0, e2 = 0;
+    int64_t dn = vsapi->mapGetInt(p, "_DurationNum", 0, &e1), dd = vsapi->mapGetInt(p, "_DurationDen", 0, &e2);
+    if (!e1 && !e2 && dn > 0 && dd > 0)
     {
-        VSMap* p = vsapi->getFramePropertiesRW(dst);
-        vsapi->mapSetInt(p, "_DurationNum", d->vi.fpsDen, maReplace);
-        vsapi->mapSetInt(p, "_DurationDen", d->vi.fpsNum, maReplace);
+        dn *= d->den, dd *= d->num;
+        d->lastDurNum = dn, d->lastDurDen = dd;
+    }
+    else  // o ultimo quadro do arquivo vem sem duracao: repete a anterior (sem ela o mpv fica sem relogio)
+    {
+        dn = d->lastDurDen ? d->lastDurNum.load() : d->vi.fpsDen;
+        dd = d->lastDurDen ? d->lastDurDen.load() : d->vi.fpsNum;
+    }
+    if (dn > 0 && dd > 0)
+    {
+        int64_t k = std::gcd(dn, dd);
+        vsapi->mapSetInt(p, "_DurationNum", dn / k, maReplace);
+        vsapi->mapSetInt(p, "_DurationDen", dd / k, maReplace);
     }
     return dst;
 }
@@ -718,6 +736,8 @@ std::string Init(Interp& d, const std::string& onnxPath, const std::wstring& eng
         DeleteFileW(cache.c_str());  // engine de outra versao/driver: recompila na proxima
         return "engine em cache invalido (apagado; tente de novo)";
     }
+    std::error_code ec;  // em uso: o app apaga os engines parados ha 30 dias
+    std::filesystem::last_write_time(cache, std::filesystem::file_time_type::clock::now(), ec);
 
     const char* inName = d.engine->getIOTensorName(0);
     const char* outName = d.engine->getIOTensorName(1);

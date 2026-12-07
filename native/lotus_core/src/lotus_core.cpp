@@ -27,7 +27,9 @@ LOTUS_API int lotus_log_open(const wchar_t* path) {
     if (g_file) std::fclose(g_file);
     g_file = nullptr;
     if (!path) return -1;
-    g_file = _wfsopen(path, L"ab", _SH_DENYWR);  // outros processos podem ler o log enquanto o app roda
+    // outros processos podem ler o log enquanto o app roda. N: o preparo do engine (processo filho) nao herda o arquivo,
+    // senao a proxima janela aberta ficava sem log enquanto ele rodasse
+    g_file = _wfsopen(path, L"abN", _SH_DENYWR);
     return g_file ? 0 : -1;
 }
 

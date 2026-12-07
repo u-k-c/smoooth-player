@@ -77,6 +77,7 @@ public partial class MainWindow : Window
         _mpv.FileLoaded += () =>
         {
             Benchmarker.Cancel();
+            OpenHint.Text = "ou clique para abrir  ·  Ctrl+O";
             _bar.SetDuration(_mpv.GetDouble("duration"));
             ApplyInterpolation(userToggled: false);
             LotusCore.Log(LotusCore.Level.Info, $"arquivo: {_mpv.GetString("filename")} · inicio {_mpv.GetDouble("time-pos"):0} s · " +
@@ -107,13 +108,21 @@ public partial class MainWindow : Window
             _mpv.SeekStarted += () => _seekClock.Restart();
             _mpv.PlaybackRestart += () => LotusCore.Log(LotusCore.Level.Info, $"seek '{_seekCmd}': video e audio prontos em {_seekClock.ElapsedMilliseconds} ms; time-pos {_mpv.GetDouble("time-pos"):F2}");
         }
-        _mpv.EndFile += reason => { if (reason == 4) Toast("Não foi possível abrir o arquivo"); };
+        _mpv.EndFile += reason =>
+        {
+            (_plan, _interpLive) = (null, false);  // o filtro sai junto com o arquivo (reset-on-next-file)
+            if (reason != 4) return;
+            LotusCore.Log(LotusCore.Level.Warn, "nao foi possivel abrir o arquivo");
+            // no ocioso o video fica escondido e um aviso do mpv nao apareceria
+            OpenHint.Text = "Não foi possível abrir o arquivo · clique para escolher outro";
+        };
         _tick.Start();
         if (_args.AutotestSeconds > 0)
         {
             _mpv.SetString("loop-file", "inf");  // testes longos com clipes curtos
             _mpv.SetString("resume-playback", "no");
             _mpv.SetString("autocreate-playlist", "no");
+            _mpv.SetString("mute", "yes");  // teste nao faz barulho no PC de quem esta usando
         }
         LotusCore.Log(LotusCore.Level.Info, $"mpv pronto; hwdec={_settings.HwDec}");
         if (_args.Files.Length > 0) LoadFiles(_args.Files);
@@ -152,7 +161,23 @@ public partial class MainWindow : Window
             case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
             case "interp": ToggleInterpolation(); break;
             case "settings": OpenSettings(); break;
+            case "audio": CycleAudio(); break;
         }
+    }
+
+    /// <summary>Proxima faixa de audio, sem passar pelo "nenhuma": no mpv isso deixava o video mudo sem explicacao.</summary>
+    private void CycleAudio()
+    {
+        if (_mpv is null || _idle) return;
+        var tracks = Enumerable.Range(0, (int)Math.Max(0, _mpv.GetLong("track-list/count")))
+            .Where(i => _mpv.GetString($"track-list/{i}/type") == "audio").ToList();
+        if (tracks.Count == 0) { Toast("Este vídeo não tem áudio"); return; }
+        int next = tracks.FindIndex(i => _mpv.GetString($"track-list/{i}/selected") == "yes") + 1;
+        int t = tracks[next % tracks.Count];
+        _govGraceUntil = Environment.TickCount64 + 5000;  // trocar a faixa reposiciona o video e perde quadros
+        _mpv.SetString("aid", _mpv.GetString($"track-list/{t}/id")!);
+        var name = _mpv.GetString($"track-list/{t}/title") ?? _mpv.GetString($"track-list/{t}/lang");
+        Toast($"Áudio {next % tracks.Count + 1}/{tracks.Count}" + (name is null ? "" : $": {name}"));
     }
 
     // ------------------------------------------------------------------ interpolacao
@@ -216,9 +241,12 @@ public partial class MainWindow : Window
         LotusCore.Log(LotusCore.Level.Info, $"interpolacao: preparando engine {plan.Model} {w}x{h} em segundo plano");
         _mpv.ShowText("Preparando a interpolação (primeira vez neste tamanho, ~1 min). O vídeo segue normal.", 120000);
         _bar.SetInterp(true, false, plan.Fps);
-        _ = _interp.WarmAsync(plan, w, h).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
+        _ = _interp.WarmAsync(plan, w, h).ContinueWith(t => Dispatcher.BeginInvoke(() =>
         {
-            if (token == _warmToken && _plan is null && !_idle && _mpv is not null) StartFilter(plan, vf);
+            if (token != _warmToken || _plan is not null || _idle || _mpv is null) return;
+            if (t.IsCompletedSuccessfully && t.Result) { StartFilter(plan, vf); return; }
+            Toast("A interpolação não iniciou. Detalhes no log.");  // no filtro falharia igual, travando a janela
+            _bar.SetInterp(_settings.InterpolationEnabled, false, null);
         }));
     }
 
@@ -316,7 +344,7 @@ public partial class MainWindow : Window
             _govGraceUntil = Environment.TickCount64 + 8000;
             var dt = (DateTime.UtcNow - _interpSince).TotalSeconds;
             LotusCore.Log(LotusCore.Level.Info, $"interpolacao ativa: {vf:0.00} fps apos {dt:0.0} s");
-            _mpv.ShowText($"Interpolação ativa · {vf:0.##} fps", 1500);
+            _mpv.ShowText($"Interpolação ativa · {_plan.Fps} fps", 1500);  // a estimativa do mpv ainda esta subindo aqui
             _bar.SetInterp(true, true, _plan.Fps);
         }
         else if ((DateTime.UtcNow - _interpSince).TotalSeconds > 180)  // engine TensorRT novo leva ~1 min
@@ -429,11 +457,7 @@ public partial class MainWindow : Window
     /// <summary>Outro "Abrir com" enquanto o Lotus esta aberto: troca o video nesta janela.</summary>
     public void OpenFromOtherInstance(string[] files)
     {
-        if (files.Length > 0)
-        {
-            SaveResume();
-            LoadFiles(files);
-        }
+        if (files.Length > 0) LoadFiles(files);
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
     }
@@ -503,6 +527,7 @@ public partial class MainWindow : Window
     {
         if (_mpv is null) return;
         var list = paths.ToList();
+        if (list.Any(p => !SubExts.Contains(Path.GetExtension(p)))) SaveResume();  // o video que sai guarda onde parou
         // um video so: a pasta vira playlist (proximo episodio); varios: so os escolhidos
         _mpv.SetString("autocreate-playlist", _args.AutotestSeconds == 0 && list.Count(p => !SubExts.Contains(Path.GetExtension(p))) == 1 ? "filter" : "no");
         bool first = true;
@@ -554,8 +579,8 @@ public partial class MainWindow : Window
         _bar.Forward += () => _mpv?.Command("seek", "5", "exact");
         _bar.ToggleMute += () => _mpv?.Command("cycle", "mute");
         _bar.ToggleFullscreen += () => SetFullscreen(!_fullscreen);
-        _bar.CycleSub += () => _mpv?.Command("cycle", "sub");
-        _bar.CycleAudio += () => _mpv?.Command("cycle", "audio");
+        _bar.CycleSub += () => _mpv?.Keypress("s");  // pela tecla o mpv mostra na tela qual legenda ficou
+        _bar.CycleAudio += CycleAudio;
         _bar.ToggleInterp += ToggleInterpolation;
         _bar.OpenSettings += OpenSettings;
         _bar.SetInterp(_settings.InterpolationEnabled && _interp.Available, false, null);
@@ -659,6 +684,7 @@ public partial class MainWindow : Window
     {
         _closing = true;
         if (_fullscreen) SetFullscreen(false);
+        if (_args.AutotestSeconds > 0) return;  // teste nao mexe nos ajustes do usuario (mudo, volume, janela)
         var b = RestoreBounds;
         if (!b.IsEmpty)
         {
@@ -688,6 +714,7 @@ public partial class MainWindow : Window
             ["vo_delayed_frame_count"] = m.GetLong("vo-delayed-frame-count"),
             ["mistimed_frame_count"] = m.GetLong("mistimed-frame-count"),
             ["avsync"] = m.GetDouble("avsync"),
+            ["aid"] = m.GetString("aid"),
             ["total_avsync_change"] = m.GetDouble("total-avsync-change"),
             ["estimated_vf_fps"] = m.GetDouble("estimated-vf-fps"),
             ["display_fps"] = m.GetDouble("display-fps"),

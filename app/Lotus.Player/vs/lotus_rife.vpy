@@ -45,13 +45,17 @@ if src_fps.denominator == 1001:
     target *= Fraction(1000, 1001)  # 23.976 -> 59.94, sem quadro duplicado a cada 1000
 
 multi = target / src_fps
+# fracao simples (2, 5/2, 12/5): um 599/300 vindo de fps medio faria todo quadro ser sintetizado, o dobro de trabalho.
+# Sem fracao simples por perto e fps variavel: o multiplicador inteiro acompanha o ritmo real de cada trecho
+simple = multi.limit_denominator(5)
+multi = simple if abs(simple - multi) < multi / 200 else Fraction(max(2, round(multi)))
 if not onnx.exists():
     raise vs.Error(f"lotus: modelo nao encontrado: {onnx}")
 if multi <= 1:
     clip.set_output()
 else:
     core.std.LoadPlugin(cfg["plugin"])
-    clip = core.std.AssumeFPS(clip, fpsnum=src_fps.numerator, fpsden=src_fps.denominator)
+    # sem AssumeFPS: ele trocava a duracao de cada quadro pela media, e video de fps variavel perdia a sincronia com o audio
 
     # o mpv nao marca _Matrix. Ida e volta usam a mesma matriz, entao a cor de saida nao muda; a matriz so
     # afeta o RGB que o RIFE ve (HDR BT.2020 visto como 709: diferenca pequena para estimar movimento)

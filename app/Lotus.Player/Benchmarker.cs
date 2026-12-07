@@ -45,7 +45,8 @@ public static class Benchmarker
     {
         if (Running || !interp.Available || interp.PythonExe is null) return false;
         if (HwProbe.NvidiaLoad() is not { } gpu) return false;
-        if (_data is { } d && d.gpu == gpu.Name && d.complete) return false;
+        if (_data is { } d && d.gpu == gpu.Name && d.complete
+            && System.IO.File.GetLastWriteTimeUtc(PathJson) > System.IO.File.GetLastWriteTimeUtc(interp.Plugin)) return false;
         int maxUtil = int.TryParse(Environment.GetEnvironmentVariable("LOTUS_BENCH_MAX_UTIL"), out var v) ? v : 15;
         if (gpu.Util > maxUtil)
         {

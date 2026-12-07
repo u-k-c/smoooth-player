@@ -44,16 +44,21 @@ for model, scale, w, h, align, measure in CASES:
     # dois quadros diferentes alternados, para o RIFE ter o que interpolar
     a = core.std.BlankClip(width=w, height=h, format=vs.YUV420P10, length=1, color=[400, 500, 600])
     b = core.std.BlankClip(width=w, height=h, format=vs.YUV420P10, length=1, color=[600, 520, 480])
-    src = core.std.Loop(core.std.Interleave([a, b]), times=FRAMES // 2 + 1)
-    clip = core.lotus.RIFE(src, onnx=str(onnx), multi_num=2, multi_den=1, trt_dir=trt_dir, streams=2, matrix=1, align=align)
+    src = core.std.Loop(core.std.Interleave([a, b]), times=FRAMES + 1)
+    clip = core.lotus.RIFE(src, onnx=str(onnx), multi_num=2, multi_den=1, trt_dir=trt_dir, streams=2, matrix=1, align=align,
+                           scene_detect=0)  # as cores diferentes pareceriam corte, e o RIFE nem rodaria
     clip.get_frame(1)  # compila/carrega o engine fora da medicao
     if not measure:
         print(f"{model} {w}x{h}: engine pronto", flush=True)
         continue
-    t = time.perf_counter()
-    for _ in clip[: FRAMES * 2].frames(prefetch=6):
-        pass
-    synth = FRAMES / (time.perf_counter() - t)  # metade dos quadros de saida e sintetizada
+    # a melhor de duas passadas (trechos diferentes, sem cache): uma so variava 20% com a placa acordando, e um
+    # numero baixo desliga a interpolacao em 1440p
+    synth = 0
+    for first in (0, FRAMES * 2):
+        t = time.perf_counter()
+        for _ in clip[first : first + FRAMES * 2].frames(prefetch=6):
+            pass
+        synth = max(synth, FRAMES / (time.perf_counter() - t))  # metade dos quadros de saida e sintetizada
     results.append({"model": model, "scale": scale, "width": w, "height": h, "synth_fps": round(synth, 1)})
     print(f"{model} {w}x{h}: {synth:.1f} quadros sintetizados/s", flush=True)
     save(False)

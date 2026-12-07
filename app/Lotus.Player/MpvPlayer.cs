@@ -58,6 +58,9 @@ public sealed unsafe class MpvPlayer : IDisposable
         // sem inventar quadro; o MainWindow desliga quando o RIFE assume
         Opt("interpolation", "yes");
         Opt("tscale", "oversample");
+        // o filtro RIFE e do arquivo atual: sem isto o proximo (outra resolucao) abria dentro do filtro antigo e
+        // compilava um engine novo com a janela travada
+        Opt("reset-on-next-file", "vf");
         Opt("keep-open", "yes");             // no fim, fica no ultimo quadro em vez de fechar
         Opt("idle", "yes");
         Opt("force-window", "yes");
@@ -113,7 +116,7 @@ public sealed unsafe class MpvPlayer : IDisposable
             (".", "frame-step"), (",", "frame-back-step"),
             ("UP", "add volume 5"), ("DOWN", "add volume -5"), ("WHEEL_UP", "add volume 5"), ("WHEEL_DOWN", "add volume -5"),
             ("m", "cycle mute"), ("s", "cycle sub"), ("Shift+s", "cycle sub down"), ("v", "cycle sub-visibility"),
-            ("a", "cycle audio"), ("HOME", "seek 0 absolute"), ("o", "script-message lotus open"),
+            ("a", "script-message lotus audio"), ("HOME", "seek 0 absolute"), ("o", "script-message lotus open"),
             ("Ctrl+o", "script-message lotus open"), ("i", "script-message lotus stats"),
             ("PGUP", "playlist-prev"), ("PGDWN", "playlist-next"), ("F12", "screenshot"),
             ("[", "add speed -0.25"), ("]", "add speed 0.25"), ("BS", "set speed 1"),

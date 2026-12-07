@@ -9,7 +9,11 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         Directory.CreateDirectory(Path.Combine(Settings.Dir, "logs"));
-        LotusCore.Open(Path.Combine(Settings.Dir, "logs", "lotus.log"));
+        var log = Path.Combine(Settings.Dir, "logs", "lotus.log");
+        if (new FileInfo(log) is { Exists: true, Length: > 5_000_000 })
+            try { File.Move(log, log + ".old", overwrite: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }  // outra janela aberta
+        LotusCore.Open(log);
         LotusCore.Log(LotusCore.Level.Info, $"Lotus.Player {typeof(App).Assembly.GetName().Version} | lotus_core {LotusCore.Version} | .NET {Environment.Version}");
         DispatcherUnhandledException += (_, ex) =>
         {
@@ -17,7 +21,12 @@ public partial class App : Application
             MessageBox.Show(ex.Exception.Message, "Lotus", MessageBoxButton.OK, MessageBoxImage.Error);
             ex.Handled = true;
         };
-        if (e.Args is ["--selftest"]) { Shutdown(Interpolation.SelfTest()); return; }
+        if (e.Args is ["--selftest"])
+        {
+            try { Shutdown(Interpolation.SelfTest()); }
+            catch (Exception ex) { LotusCore.Log(LotusCore.Level.Error, ex.ToString()); Shutdown(1); }  // sem caixa de dialogo
+            return;
+        }
         if (e.Args is ["--render-settings", var png]) { Shutdown(SettingsWindow.RenderPreview(png)); return; }
         base.OnStartup(e);
         var args = StartupArgs.Parse(e.Args);
