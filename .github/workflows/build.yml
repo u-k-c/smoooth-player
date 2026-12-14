@@ -3,7 +3,14 @@ name: build
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+
+# Novo push na mesma branch/PR cancela o build anterior (runner Windows conta minuto em dobro).
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows:
@@ -33,3 +40,4 @@ jobs:
         with:
           name: Lotus-win-x64
           path: out/Lotus
+          retention-days: 7
