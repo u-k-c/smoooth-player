@@ -29,7 +29,7 @@ Atualizado em 2026-12-07.
 ## Fase 4 - Desempenho e plataformas: parcial
 - [x] 4K com fluxo em meia resolução (limitado a 2x, 24 para 48 fps)
 - [x] Detecção de cortes de cena e HDR10
-- [ ] VFR sem perder o sincronismo: correção na branch `auditoria-player`, ainda fora da `main`
+- [x] VFR sem perder o sincronismo
 - [ ] Pipeline zero-copy D3D11 <-> CUDA para 4K a 60 fps
 - [ ] Fallbacks para AMD/Intel e NVIDIA Optical Flow
 - [ ] **Gate:** 4K 24->60 estável na 5060 Ti; AMD ou Intel rodando 1080p
@@ -39,7 +39,6 @@ Atualizado em 2026-12-07.
 - Conferir a lista de arquivos redistribuíveis do TensorRT (ver `docs/licencas.md`).
 
 ## Pendências conhecidas
-- Juntar na `main` a branch `auditoria-player` (fps variável, medição da GPU, troca de arquivo e áudio).
 - Engasgo de áudio logo depois de trocar de arquivo.
 - Cerca de 2,5 GB de memória privada em 1080p.
 - Pás de helicóptero e movimentos parecidos ainda borram.
