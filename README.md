@@ -1,4 +1,4 @@
-# Smoooth (Lotus Dev) - player com interpolação de quadros em tempo real
+# KLSH Video Player - player com interpolação de quadros em tempo real
 
 Player para Windows com GPU NVIDIA que gera quadros intermediários (RIFE em TensorRT) enquanto o vídeo
 toca. O app se chama **Lotus** no código e no instalador.

@@ -16,6 +16,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         SourceInitialized += (_, _) => Native.DarkTitleBar(new System.Windows.Interop.WindowInteropHelper(this).Handle);
         StatusText.Text = status;
+        VersionText.Text = "v" + (System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "");
 
         EnabledChip.IsChecked = s.InterpolationEnabled;
         EnabledChip.Content = s.InterpolationEnabled ? "Ligada" : "Desligada";
@@ -66,7 +67,7 @@ public partial class SettingsWindow : Window
         DefaultChip.Click += (_, _) =>
         {
             DefaultChip.IsChecked = false;
-            // o Windows 10/11 nao deixa app nenhum virar padrao sozinho: abre a pagina do Lotus em Aplicativos padrao
+            // o Windows 10/11 nao deixa app nenhum virar padrao sozinho: abre a pagina do app (registrado como "Lotus") em Aplicativos padrao
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=Lotus") { UseShellExecute = true });
         };
     }
@@ -74,7 +75,7 @@ public partial class SettingsWindow : Window
     private void ShowDefault()
     {
         bool isDefault = IsDefaultPlayer();
-        DefaultText.Text = isDefault ? "O Lotus abre seus vídeos com dois cliques." : "Abra vídeos com dois cliques direto no Lotus.";
+        DefaultText.Text = isDefault ? "O KLSH Video Player abre seus vídeos com dois cliques." : "Abra vídeos com dois cliques direto no KLSH Video Player.";
         DefaultChip.Visibility = isDefault ? Visibility.Collapsed : Visibility.Visible;
     }
 

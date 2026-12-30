@@ -10,6 +10,11 @@
     <RootNamespace>Lotus.Player</RootNamespace>
     <AssemblyName>Lotus.Player</AssemblyName>
     <Version>0.1.0</Version>
+    <!-- nome que o Windows mostra (Gerenciador de Tarefas, Propriedades, Abrir com); o exe e as pastas seguem Lotus -->
+    <AssemblyTitle>KLSH Video Player</AssemblyTitle>
+    <Product>KLSH Video Player</Product>
+    <Description>Player de vídeo com interpolação de quadros por IA</Description>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
@@ -32,6 +37,7 @@
     <LotusInterpDll>$(RepoRoot)native\build\Release\lotus_interp.dll</LotusInterpDll>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets\logo.png" />
     <None Include="vs\*.vpy;vs\*.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LibMpvDll)" Condition="Exists('$(LibMpvDll)')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(LotusCoreDll)" Condition="Exists('$(LotusCoreDll)')" Link="lotus_core.dll" CopyToOutputDirectory="PreserveNewest" />

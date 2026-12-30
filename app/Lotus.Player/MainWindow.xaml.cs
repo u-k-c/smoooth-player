@@ -147,7 +147,7 @@ public partial class MainWindow : Window
             case "idle-active": ShowIdle(value is true); break;
             case "media-title":
                 var t = value as string;
-                Title = string.IsNullOrEmpty(t) ? "Lotus" : $"{t} — Lotus";
+                Title = string.IsNullOrEmpty(t) ? "KLSH Video Player" : $"{t} — KLSH Video Player";
                 _bar.SetTitle(t);
                 break;
         }
@@ -553,7 +553,7 @@ public partial class MainWindow : Window
         _idle = idle;
         EmptyState.Visibility = idle ? Visibility.Visible : Visibility.Collapsed;
         Video.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
-        if (idle) { _bar.Hide(); Title = "Lotus"; }
+        if (idle) { _bar.Hide(); Title = "KLSH Video Player"; }
         else { PlaceBar(); ShowBar(); }
     }
 

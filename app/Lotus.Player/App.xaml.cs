@@ -18,7 +18,7 @@ public partial class App : Application
         DispatcherUnhandledException += (_, ex) =>
         {
             LotusCore.Log(LotusCore.Level.Error, ex.Exception.ToString());
-            MessageBox.Show(ex.Exception.Message, "Lotus", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(ex.Exception.Message, "KLSH Video Player", MessageBoxButton.OK, MessageBoxImage.Error);
             ex.Handled = true;
         };
         if (e.Args is ["--selftest"])

@@ -1,4 +1,4 @@
-# Gera out\installer\Lotus-<versao>-setup.exe: app self-contained + libmpv + lotus_core/lotus_interp + runtime.
+# Gera out\installer\KLSH-Video-Player-<versao>-setup.exe: app self-contained + libmpv + lotus_core/lotus_interp + runtime.
 #   powershell -File tools\build_installer.ps1 [-Arch sm86,sm89,sm120]
 # Precisa: native\build (CMake), third_party\libmpv (fetch_libmpv.ps1), Inno Setup 6 (winget JRSoftware.InnoSetup).
 param([string]$Arch = "sm86,sm89,sm120")  # RTX 30, 40 e 50
