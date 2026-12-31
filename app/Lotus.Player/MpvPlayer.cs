@@ -54,11 +54,11 @@ public sealed unsafe class MpvPlayer : IDisposable
             LotusCore.Log(LotusCore.Level.Info, $"GPU de video: {adapter}");
         }
         Opt("hwdec", s.HwDec);               // zero-copy d3d11va quando nao ha filtro de CPU
-        Opt("video-sync", "display-resample");
-        // sem RIFE (4K, AMD/Intel, video ja fluido): oversample tira o tranco de 24 fps em 60/144 Hz
-        // sem inventar quadro; o MainWindow desliga quando o RIFE assume
-        Opt("interpolation", "yes");
-        Opt("tscale", "oversample");
+        // o relogio do audio manda: no display-resample o mpv acompanha o vsync medido pela janela, e aqui (janela
+        // filha, flip-model, 2 monitores com Hz diferentes) a medida sai errada e o video toca 6x mais rapido,
+        // com o audio junto (medido 2026-12-31, 24 fps em 120 Hz). Pelo audio o ritmo nunca depende da tela.
+        Opt("video-sync", "audio");
+        Opt("interpolation", "no");          // so existe com display-sync; o suavizado de verdade e o RIFE
         // o filtro RIFE e do arquivo atual: sem isto o proximo (outra resolucao) abria dentro do filtro antigo e
         // compilava um engine novo com a janela travada
         Opt("reset-on-next-file", "vf");
@@ -88,8 +88,12 @@ public sealed unsafe class MpvPlayer : IDisposable
         Opt("watch-later-dir", System.IO.Path.Combine(Settings.Dir, "retomar"));
         Opt("watch-later-options", "start,aid,sid");
 
+        // diagnostico: LOTUS_MPV_OPTS="ao=null;video-sync=audio" e LOTUS_MPV_LOG=v
+        if (Environment.GetEnvironmentVariable("LOTUS_MPV_OPTS") is { Length: > 0 } extra)
+            foreach (var kv in extra.Split(';')) if (kv.IndexOf('=') is > 0 and var i) { Opt(kv[..i], kv[(i + 1)..]); _forced[kv[..i]] = kv[(i + 1)..]; }
+
         Check(Mpv.Initialize(_h), "mpv_initialize");
-        Mpv.RequestLogMessages(_h, "warn");
+        Mpv.RequestLogMessages(_h, Environment.GetEnvironmentVariable("LOTUS_MPV_LOG") ?? "warn");
 
         foreach (var (name, fmt) in new[] {
             ("pause", Mpv.FormatFlag), ("duration", Mpv.FormatDouble), ("volume", Mpv.FormatDouble),
@@ -202,7 +206,8 @@ public sealed unsafe class MpvPlayer : IDisposable
     public void Keypress(string key) => Mpv.Command(_h, true, "keypress", key);
     public void ShowText(string text, int ms = 900) => Command("show-text", text, ms.ToString());
 
-    public void SetString(string name, string value) => Mpv.SetPropertyString(_h, name, value);
+    private readonly Dictionary<string, string> _forced = [];  // LOTUS_MPV_OPTS vence o que o app muda em tempo de execucao
+    public void SetString(string name, string value) => Mpv.SetPropertyString(_h, name, _forced.GetValueOrDefault(name, value));
 
     public void SetDouble(string name, double value) => Mpv.SetProperty(_h, name, Mpv.FormatDouble, &value);
 

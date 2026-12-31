@@ -305,15 +305,7 @@ public partial class MainWindow : Window
     {
         // o filtro VapourSynth precisa dos quadros na memoria: com ele decodifica na GPU e copia de volta
         _mpv!.SetString("hwdec", on ? "auto-copy-safe" : _settings.HwDec);
-        // sem RIFE o oversample tira o tranco; com ele a saida ja tem cadencia limpa
-        _mpv.SetString("interpolation", on ? "no" : "yes");
-        // acima de 200 Hz o display-resample redesenha a cada vsync e disputa a GPU com o RIFE (4K em 300 Hz:
-        // ~0,7 quadro perdido/s); pelo relogio do audio so desenha quadro novo, e o erro de vsync fica < 5 ms
-        SyncMode(on);
     }
-
-    private void SyncMode(bool rife) =>
-        _mpv!.SetString("video-sync", rife && (_matchedHz ?? DisplayHz()) > 200 ? "audio" : "display-resample");
 
     private int? _matchedHz;  // Hz trocado agora (null = desktop)
     private int _desktopHz;
@@ -342,7 +334,6 @@ public partial class MainWindow : Window
         _govGraceUntil = Environment.TickCount64 + 5000;  // a troca de modo derruba alguns quadros
         // o video e uma janela filha: nao recebe o aviso de troca de modo do Windows
         _mpv.SetString("display-fps-override", (target ?? 0).ToString());
-        SyncMode(_plan is not null);
     }
 
     private bool _held, _closing;
