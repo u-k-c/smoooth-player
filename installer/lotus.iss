@@ -52,6 +52,8 @@ Type: files; Name: "{autodesktop}\Lotus.lnk"
 ; e em Configuracoes > Aplicativos padrao, onde a pessoa escolhe
 Root: HKA; Subkey: "Software\Classes\Lotus.Video"; ValueType: string; ValueData: "Vídeo"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Lotus.Video\DefaultIcon"; ValueType: string; ValueData: "{app}\Lotus.Player.exe,0"
+; o Explorer mostra a miniatura do video com este iconezinho no canto (sem isso so aparece o icone grande)
+Root: HKA; Subkey: "Software\Classes\Lotus.Video"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\Lotus.Player.exe,0"
 Root: HKA; Subkey: "Software\Classes\Lotus.Video\shell\open\command"; ValueType: string; ValueData: """{app}\Lotus.Player.exe"" ""%1"""
 Root: HKA; Subkey: "Software\Classes\Applications\Lotus.Player.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "KLSH Video Player"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\Lotus.Player.exe\shell\open\command"; ValueType: string; ValueData: """{app}\Lotus.Player.exe"" ""%1"""
