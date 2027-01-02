@@ -114,8 +114,7 @@ public sealed unsafe class MpvPlayer : IDisposable
         (string key, string cmd)[] binds =
         [
             ("SPACE", "cycle pause"), ("k", "cycle pause"),
-            // clique no video: pausa (depois do intervalo de duplo clique) ou, com duplo clique, tela cheia; quem decide e o MainWindow
-            ("MBTN_LEFT", "script-message lotus click"), ("MBTN_LEFT_DBL", "script-message lotus dblclick"),
+            // o clique do mouse no video e tratado pelo app (VideoHost.VideoClick), nao pelo mpv
             ("f", "script-message lotus fullscreen"), ("ENTER", "script-message lotus fullscreen"),
             ("ESC", "script-message lotus exit-fullscreen"),
             ("RIGHT", "seek 5 exact"), ("LEFT", "seek -5 exact"), ("Shift+RIGHT", "seek 1 exact"), ("Shift+LEFT", "seek -1 exact"),

@@ -51,6 +51,7 @@ public partial class MainWindow : Window
 
         SourceInitialized += (_, _) => Native.DarkTitleBar(new WindowInteropHelper(this).Handle);
         Video.HandleCreated += StartMpv;
+        Video.VideoClick += VideoClick;
         Loaded += (_, _) =>
         {
             Video.Visibility = Visibility.Visible;  // cria a janela do video; volta a esconder se ficar ocioso
@@ -193,8 +194,6 @@ public partial class MainWindow : Window
         switch (a[1])
         {
             case "fullscreen": SetFullscreen(!_fullscreen); break;
-            case "click": VideoClick(false); break;
-            case "dblclick": VideoClick(true); break;
             case "exit-fullscreen": SetFullscreen(false); break;
             case "open": OpenDialog(); break;
             case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
