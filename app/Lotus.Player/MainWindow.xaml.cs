@@ -136,7 +136,7 @@ public partial class MainWindow : Window
     {
         switch (name)
         {
-            case "pause": _paused = value is true; _bar.SetPaused(_paused); if (_paused) ShowBar(); break;
+            case "pause": _paused = value is true; LotusCore.Log(LotusCore.Level.Info, _paused ? "pausou" : "continuou"); _bar.SetPaused(_paused); if (_paused) ShowBar(); break;
             case "duration": _bar.SetDuration(value is double d ? d : 0); break;
             case "volume": if (value is double v) { _bar.SetVolume(v); _settings.Volume = v; } break;
             case "mute":
@@ -153,12 +153,48 @@ public partial class MainWindow : Window
         }
     }
 
+    private long _lastClickMs, _dblBlockUntil;
+    private int _clickToken;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
+
+    /// <summary>
+    /// Um clique no video pausa; dois seguidos alternam a tela cheia. O mpv so manda o duplo clique se o 2o clique cair
+    /// no mesmo lugar e as vezes manda os dois juntos, entao o intervalo e contado aqui: a pausa espera o tempo de
+    /// duplo clique do Windows e cai se vier o segundo.
+    /// </summary>
+    private void VideoClick(bool doubleClick)
+    {
+        long now = Environment.TickCount64;
+        int gap = (int)GetDoubleClickTime();
+        if (now < _dblBlockUntil) return;  // a outra metade do mesmo duplo clique
+        if (doubleClick || (_lastClickMs != 0 && now - _lastClickMs <= gap))
+        {
+            _clickToken++;  // cancela a pausa pendente
+            _lastClickMs = 0;
+            _dblBlockUntil = now + gap;
+            SetFullscreen(!_fullscreen);
+            return;
+        }
+        _lastClickMs = now;
+        int token = ++_clickToken;
+        _ = Task.Delay(gap).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
+        {
+            if (token != _clickToken || _mpv is null) return;
+            _lastClickMs = 0;
+            _mpv.Command("cycle", "pause");
+        }));
+    }
+
     private void OnClientMessage(string[] a)
     {
         if (a.Length < 2 || a[0] != "lotus") return;
         switch (a[1])
         {
             case "fullscreen": SetFullscreen(!_fullscreen); break;
+            case "click": VideoClick(false); break;
+            case "dblclick": VideoClick(true); break;
             case "exit-fullscreen": SetFullscreen(false); break;
             case "open": OpenDialog(); break;
             case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
@@ -643,6 +679,7 @@ public partial class MainWindow : Window
     {
         if (on == _fullscreen) return;
         _fullscreen = on;
+        LotusCore.Log(LotusCore.Level.Info, on ? "tela cheia: entrou" : "tela cheia: saiu");
         if (on)
         {
             _restoreState = WindowState;
