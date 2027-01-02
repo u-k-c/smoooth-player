@@ -22,8 +22,12 @@ public sealed class Settings
 
     // ---- interpolacao
     public bool InterpolationEnabled { get; set; } = true;
-    /// <summary>Em tela cheia, troca o Hz do monitor para um multiplo exato do fps do video.</summary>
-    public bool MatchRefresh { get; set; } = true;
+    /// <summary>
+    /// Em tela cheia, troca o Hz do monitor para um multiplo exato do fps do video. Desligado por padrao: a troca
+    /// apaga a tela ~1 s ao entrar e ao sair (relato de 2027-01-02) e, com o ritmo pelo audio, o ganho e minimo.
+    /// Nome novo de proposito: o "MatchRefresh": true que ficou salvo nos ajustes antigos nao vale mais.
+    /// </summary>
+    public bool MatchRefreshHz { get; set; }
     /// <summary>"auto" ou um modelo RIFE (4.6, 4.25_lite...).</summary>
     public string InterpModel { get; set; } = "auto";
     /// <summary>0 = automatico (60, ou 48 em 4K).</summary>

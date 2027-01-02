@@ -135,8 +135,10 @@ public sealed class Interpolation
 
     private static long Gcd(long a, long b) => b == 0 ? Math.Abs(a) : Gcd(b, a % b);
 
-    // ponytail: folga baixa porque o bench mede sem player; o Governor corrige em tempo real
-    public const double Headroom = 1.1;
+    // o bench mede o RIFE sozinho; tocando, a mesma GPU ainda decodifica, converte cor, desenha e divide a placa com o
+    // resto do PC. Com 1.1 o Superman 1924x1040 (cap 53, pedia 48) escolheu 60 fps e perdeu ~150 quadros nos primeiros
+    // 20 s (2026-12-31); com 1.25 cai em 4.25 a 48 fps, que toca limpo. O Governor ainda corrige em tempo real.
+    public const double Headroom = 1.25;
 
     public const double MaxMultiplier = 3;
 
@@ -185,7 +187,7 @@ public sealed class Interpolation
                 .Where(t => t >= 48 && t <= max).OrderByDescending(t => t);
             // Economia: o menor fps de cadencia limpa (menos GPU e energia)
             if (s.InterpPreset == Presets.Economy) clean = clean.OrderBy(t => t);
-            // acima de 200 Hz o mpv sincroniza pelo audio (MainWindow.UseRife) e qualquer fps cai certo no vsync
+            // o mpv sincroniza sempre pelo audio (MpvPlayer): acima de 200 Hz qualquer fps cai certo no vsync
             int[] extra = displayFps > 200 ? [72, 60, 48] : [60, 48];
             cleanSet = [.. clean];
             candidates = clean.Concat(extra.Where(t => t <= displayFps + 1 && t <= max)).Distinct();
@@ -228,7 +230,7 @@ public sealed class Interpolation
     /// <summary>
     /// Hz para casar com o fps na tela cheia, ou null para nao mexer. 48 fps em 300 Hz sao 6,25 atualizacoes por quadro
     /// (quadros de 20, 20, 20, 23 ms: microtremido nas panoramicas); em 144 Hz sao 3 exatas. So troca para ate 200 Hz,
-    /// onde o mpv trava a cadencia no vsync (display-resample).
+    /// onde a cadencia cai exata no vsync.
     /// </summary>
     public static int? MatchHz(double fps, int current, IEnumerable<int> modes)
     {

@@ -136,7 +136,7 @@ public partial class MainWindow : Window
     {
         switch (name)
         {
-            case "pause": _paused = value is true; _bar.SetPaused(_paused); if (_paused) ShowBar(); break;
+            case "pause": _paused = value is true; LotusCore.Log(LotusCore.Level.Info, _paused ? "pausou" : "continuou"); _bar.SetPaused(_paused); if (_paused) ShowBar(); break;
             case "duration": _bar.SetDuration(value is double d ? d : 0); break;
             case "volume": if (value is double v) { _bar.SetVolume(v); _settings.Volume = v; } break;
             case "mute":
@@ -153,12 +153,48 @@ public partial class MainWindow : Window
         }
     }
 
+    private long _lastClickMs, _dblBlockUntil;
+    private int _clickToken;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
+
+    /// <summary>
+    /// Um clique no video pausa; dois seguidos alternam a tela cheia. O mpv so manda o duplo clique se o 2o clique cair
+    /// no mesmo lugar e as vezes manda os dois juntos, entao o intervalo e contado aqui: a pausa espera o tempo de
+    /// duplo clique do Windows e cai se vier o segundo.
+    /// </summary>
+    private void VideoClick(bool doubleClick)
+    {
+        long now = Environment.TickCount64;
+        int gap = (int)GetDoubleClickTime();
+        if (now < _dblBlockUntil) return;  // a outra metade do mesmo duplo clique
+        if (doubleClick || (_lastClickMs != 0 && now - _lastClickMs <= gap))
+        {
+            _clickToken++;  // cancela a pausa pendente
+            _lastClickMs = 0;
+            _dblBlockUntil = now + gap;
+            SetFullscreen(!_fullscreen);
+            return;
+        }
+        _lastClickMs = now;
+        int token = ++_clickToken;
+        _ = Task.Delay(gap).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
+        {
+            if (token != _clickToken || _mpv is null) return;
+            _lastClickMs = 0;
+            _mpv.Command("cycle", "pause");
+        }));
+    }
+
     private void OnClientMessage(string[] a)
     {
         if (a.Length < 2 || a[0] != "lotus") return;
         switch (a[1])
         {
             case "fullscreen": SetFullscreen(!_fullscreen); break;
+            case "click": VideoClick(false); break;
+            case "dblclick": VideoClick(true); break;
             case "exit-fullscreen": SetFullscreen(false); break;
             case "open": OpenDialog(); break;
             case "stats": _mpv?.Command("script-binding", "stats/display-stats-toggle"); break;
@@ -305,15 +341,7 @@ public partial class MainWindow : Window
     {
         // o filtro VapourSynth precisa dos quadros na memoria: com ele decodifica na GPU e copia de volta
         _mpv!.SetString("hwdec", on ? "auto-copy-safe" : _settings.HwDec);
-        // sem RIFE o oversample tira o tranco; com ele a saida ja tem cadencia limpa
-        _mpv.SetString("interpolation", on ? "no" : "yes");
-        // acima de 200 Hz o display-resample redesenha a cada vsync e disputa a GPU com o RIFE (4K em 300 Hz:
-        // ~0,7 quadro perdido/s); pelo relogio do audio so desenha quadro novo, e o erro de vsync fica < 5 ms
-        SyncMode(on);
     }
-
-    private void SyncMode(bool rife) =>
-        _mpv!.SetString("video-sync", rife && (_matchedHz ?? DisplayHz()) > 200 ? "audio" : "display-resample");
 
     private int? _matchedHz;  // Hz trocado agora (null = desktop)
     private int _desktopHz;
@@ -324,7 +352,7 @@ public partial class MainWindow : Window
     {
         if (_mpv is null) return;
         int? target = null;
-        if (_fullscreen && _settings.MatchRefresh && WindowState != WindowState.Minimized
+        if (_fullscreen && _settings.MatchRefreshHz && WindowState != WindowState.Minimized
             && HwProbe.Vrr(new System.Windows.Interop.WindowInteropHelper(this).Handle) != true  // com G-SYNC o monitor ja segue o video
             && HwProbe.Display(new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } d)
         {
@@ -342,7 +370,6 @@ public partial class MainWindow : Window
         _govGraceUntil = Environment.TickCount64 + 5000;  // a troca de modo derruba alguns quadros
         // o video e uma janela filha: nao recebe o aviso de troca de modo do Windows
         _mpv.SetString("display-fps-override", (target ?? 0).ToString());
-        SyncMode(_plan is not null);
     }
 
     private bool _held, _closing;
@@ -652,6 +679,7 @@ public partial class MainWindow : Window
     {
         if (on == _fullscreen) return;
         _fullscreen = on;
+        LotusCore.Log(LotusCore.Level.Info, on ? "tela cheia: entrou" : "tela cheia: saiu");
         if (on)
         {
             _restoreState = WindowState;

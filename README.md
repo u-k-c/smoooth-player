@@ -13,7 +13,7 @@ Beta 0.1.0 instalável, em uso no PC de referência (RTX 5060 Ti).
 - Em 1080p o Equilibrado prefere o modelo completo a 2x (24 para 48 fps); acima de 1440p, fluxo em meia
   resolução e no máximo 2x.
 - Detecção de corte de cena, tratamento de movimento extremo e de tarjas pretas.
-- Em tela cheia, o monitor pode ir para um múltiplo exato do fps do vídeo.
+- Opcional (desligado por padrão): em tela cheia, o monitor pode ir para um múltiplo exato do fps do vídeo; a tela pisca ao entrar e sair.
 
 O que falta está no [ROADMAP](ROADMAP.md).
 

@@ -53,12 +53,12 @@ public partial class SettingsWindow : Window
             FpsChips.Children.Add(chip);
         }
 
-        HzChip.IsChecked = s.MatchRefresh;
-        HzChip.Content = s.MatchRefresh ? "Ligado" : "Desligado";
+        HzChip.IsChecked = s.MatchRefreshHz;
+        HzChip.Content = s.MatchRefreshHz ? "Ligado" : "Desligado";
         HzChip.Click += (_, _) =>
         {
-            _s.MatchRefresh = HzChip.IsChecked == true;
-            HzChip.Content = _s.MatchRefresh ? "Ligado" : "Desligado";
+            _s.MatchRefreshHz = HzChip.IsChecked == true;
+            HzChip.Content = _s.MatchRefreshHz ? "Ligado" : "Desligado";
             Changed?.Invoke();
         };
 
