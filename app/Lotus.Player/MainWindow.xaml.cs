@@ -316,7 +316,7 @@ public partial class MainWindow : Window
     {
         if (_mpv is null) return;
         int? target = null;
-        if (_fullscreen && _settings.MatchRefresh && WindowState != WindowState.Minimized
+        if (_fullscreen && _settings.MatchRefreshHz && WindowState != WindowState.Minimized
             && HwProbe.Vrr(new System.Windows.Interop.WindowInteropHelper(this).Handle) != true  // com G-SYNC o monitor ja segue o video
             && HwProbe.Display(new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } d)
         {
